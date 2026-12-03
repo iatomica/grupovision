@@ -60,16 +60,28 @@ export interface Booking {
   paymentMethod?: string;
   paymentDetails?: {
     gateway?: string;
+    environment?: string;
+    siteTransactionId?: string;
     transactionId?: string;
     authorizationCode?: string;
+    ticketNumber?: string | null;
     installments?: number;
     amount?: number;
     currency?: string;
     cardBrand?: string;
+    cardType?: string;
     lastFour?: string;
     lastFourDigits?: string;
     status?: string;
     timestamp?: string;
+  };
+  emailNotifications?: {
+    customerSent?: boolean;
+    customerTo?: string | null;
+    customerError?: string | null;
+    adminSent?: boolean;
+    adminError?: string | null;
+    lastSentAt?: string;
   };
   assignedGuide: string;
   assignedVehicle: string;
@@ -122,6 +134,34 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
   const [selectedMentions, setSelectedMentions] = useState<string[]>([]);
   const [newAttachmentName, setNewAttachmentName] = useState('');
   const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [isResendingEmail, setIsResendingEmail] = useState(false);
+  const [emailFeedback, setEmailFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleResendVoucherEmail = async () => {
+    if (isResendingEmail) return;
+    setIsResendingEmail(true);
+    setEmailFeedback(null);
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(ticket.id)}/resend-voucher`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: ticket.customerEmail })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setEmailFeedback({ type: 'ok', text: `Voucher enviado a ${data.to}` });
+        if (data.booking) {
+          onUpdateTicket(data.booking);
+        }
+      } else {
+        setEmailFeedback({ type: 'err', text: data.error || 'No se pudo enviar el correo.' });
+      }
+    } catch (err: any) {
+      setEmailFeedback({ type: 'err', text: err?.message || 'Error de red al enviar correo.' });
+    } finally {
+      setIsResendingEmail(false);
+    }
+  };
 
   // Quick mention insert
   const handleInsertMention = (staff: StaffMember) => {
@@ -403,6 +443,43 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
                         {ticket.paymentDetails?.transactionId || 'PWY-APROBADO'}
                       </span>
                     </div>
+                  </div>
+                )}
+
+                {/* Estado de Notificación por Email + Botón Reenviar Voucher (Admin/Asesor) */}
+                {(userRole === 'admin' || userRole === 'asesor') && (
+                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${ticket.emailNotifications?.customerSent ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>
+                        <Mail className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-mono uppercase font-bold text-slate-500 block">
+                          Notificación por Email (Resend)
+                        </span>
+                        <span className="text-xs font-semibold text-slate-800">
+                          {ticket.emailNotifications?.customerSent
+                            ? `Voucher enviado a ${ticket.emailNotifications.customerTo || ticket.customerEmail}`
+                            : ticket.customerEmail
+                              ? `Destinatario: ${ticket.customerEmail}`
+                              : 'Sin correo de pasajero registrado'}
+                        </span>
+                        {emailFeedback && (
+                          <span className={`block text-[11px] font-semibold mt-0.5 ${emailFeedback.type === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>
+                            {emailFeedback.text}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isResendingEmail || !ticket.customerEmail}
+                      onClick={handleResendVoucherEmail}
+                      className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5 text-[#00A896]" />
+                      <span>{isResendingEmail ? 'Enviando...' : 'Reenviar Voucher'}</span>
+                    </button>
                   </div>
                 )}
 

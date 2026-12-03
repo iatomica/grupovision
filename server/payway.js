@@ -1,5 +1,6 @@
 import https from 'https';
 import crypto from 'crypto';
+import { sendOperationEmailsAsync } from './mailer.js';
 
 // Read Payway configuration dynamically from environment variables (never hardcoded)
 function getPaywayConfig() {
@@ -651,6 +652,16 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
       saveBookings([newBooking, ...latestBookings]);
 
       console.log(`[Payway] Approved payment #${transactionId} & booking created: Ticket ${ticketCode} for ${newBooking.customerName} ($${chargedAmount} ARS via Payway ${cfg.environment})`);
+
+      // Fire-and-forget email notifications (Customer Voucher + Admin Alert)
+      sendOperationEmailsAsync(newBooking, (emailStatus) => {
+        const currentList = getBookings();
+        const bIdx = currentList.findIndex((b) => b.id === newBooking.id);
+        if (bIdx >= 0) {
+          currentList[bIdx] = { ...currentList[bIdx], emailNotifications: emailStatus };
+          saveBookings(currentList);
+        }
+      });
 
       res.status(201).json({
         success: true,

@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { registerPaywayRoutes } from './payway.js';
+import { registerMailerRoutes, sendOperationEmailsAsync } from './mailer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -317,6 +318,7 @@ app.post('/api/bookings', (req, res) => {
     }
     const bookings = getBookings();
     const existingIndex = bookings.findIndex(b => b.id === newBooking.id);
+    const isNewBooking = existingIndex < 0;
     if (existingIndex >= 0) {
       bookings[existingIndex] = { ...bookings[existingIndex], ...newBooking };
     } else {
@@ -324,6 +326,19 @@ app.post('/api/bookings', (req, res) => {
     }
     saveBookings(bookings);
     console.log(`[Server] Saved booking ${newBooking.id} (Total: ${bookings.length})`);
+
+    // Send operation emails asynchronously for newly created confirmed non-Payway bookings (Payway triggers its own emails)
+    if (isNewBooking && newBooking.status === 'CONFIRMADA' && newBooking.paymentDetails?.gateway !== 'Payway') {
+      sendOperationEmailsAsync(newBooking, (emailStatus) => {
+        const latest = getBookings();
+        const bIdx = latest.findIndex((b) => b.id === newBooking.id);
+        if (bIdx >= 0) {
+          latest[bIdx] = { ...latest[bIdx], emailNotifications: emailStatus };
+          saveBookings(latest);
+        }
+      });
+    }
+
     res.json({ success: true, booking: newBooking });
   } catch (err) {
     console.error('[Server] Error saving booking:', err);
@@ -369,6 +384,11 @@ app.delete('/api/bookings/:id', (req, res) => {
 // PAYWAY PAYMENT GATEWAY API (Direct & Tokenized)
 // ==========================================
 registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions });
+
+// ==========================================
+// EMAIL NOTIFICATIONS API (Resend)
+// ==========================================
+registerMailerRoutes(app, { getBookings, saveBookings });
 
 // ==========================================
 // MEDIA LIBRARY API (WordPress Style)
