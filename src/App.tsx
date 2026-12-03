@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Compass, 
   Anchor, 
@@ -78,7 +78,7 @@ import {
 } from './data/translations';
 import { loadExcursions, saveExcursions, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
 import { JiraTicketModal, Booking, TicketComment } from './components/JiraTicketModal';
-import { loadBookings, fetchBookingsAsync, saveBookingAsync, saveAllBookingsAsync, deleteBookingAsync } from './utils/bookingsStorage';
+import { loadBookings, fetchBookingsAsync, saveBookingAsync, deleteBookingAsync } from './utils/bookingsStorage';
 import { DeleteBookingConfirmModal } from './components/DeleteBookingConfirmModal';
 import { NotificationsModal, UserNotification } from './components/NotificationsModal';
 import { TravelerUser, INITIAL_TRAVELERS } from './data/usersData';
@@ -332,6 +332,9 @@ export default function App() {
   const [travelersList, setTravelersList] = useState<TravelerUser[]>(INITIAL_TRAVELERS);
   const [activityLogs, setActivityLogs] = useState<SystemActivityLog[]>(INITIAL_ACTIVITY_LOGS);
 
+  const knownBookingIdsRef = useRef<Set<string>>(new Set());
+  const bookingsHydratedRef = useRef<boolean>(false);
+
   // Sync fresh excursions, site content and bookings from persistent API on mount
   useEffect(() => {
     fetchExcursionsAsync().then(fresh => {
@@ -348,10 +351,91 @@ export default function App() {
 
     fetchBookingsAsync(INITIAL_BOOKINGS).then(freshBookings => {
       if (freshBookings && freshBookings.length > 0) {
+        knownBookingIdsRef.current = new Set(freshBookings.map(b => b.id));
+        bookingsHydratedRef.current = true;
         setBookings(freshBookings);
       }
     });
   }, []);
+
+  // Live polling for Admin & Advisor panels so online Payway payments arrive immediately without F5
+  useEffect(() => {
+    if (currentView !== 'admin-board' && currentView !== 'advisor-board') return;
+
+    let cancelled = false;
+    const syncBookingsFromServer = async () => {
+      try {
+        const res = await fetch('/api/bookings', { cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const freshList: Booking[] = await res.json();
+        if (!Array.isArray(freshList) || cancelled) return;
+
+        if (bookingsHydratedRef.current) {
+          const incoming = freshList.filter(b => b.id && !knownBookingIdsRef.current.has(b.id));
+          if (incoming.length > 0) {
+            incoming.forEach(nb => {
+              knownBookingIdsRef.current.add(nb.id);
+              const isPayway = nb.paymentDetails?.gateway === 'Payway' ||
+                nb.source === 'mostrador-san-martin-payway' ||
+                (nb.paymentMethod || '').toLowerCase().includes('payway');
+
+              setNotifications(prev => {
+                if (prev.some(n => n.ticketId === nb.id)) return prev;
+                return [{
+                  id: `n-live-${nb.id}`,
+                  recipientEmail: 'admin@grupovision.tur.ar',
+                  senderName: nb.customerName || 'Pasajero Web',
+                  ticketCode: nb.code,
+                  ticketId: nb.id,
+                  message: isPayway
+                    ? `pagó online vía Payway (${nb.paymentDetails?.cardBrand || 'Tarjeta'} •••• ${nb.paymentDetails?.lastFourDigits || nb.paymentDetails?.lastFour || '****'}) su reserva de "${nb.excursionTitle}" (${nb.guests} pax) el ${nb.date}.`
+                    : `nueva reserva ingresada para "${nb.excursionTitle}" (${nb.guests} pax) el ${nb.date}.`,
+                  createdAt: 'Recién',
+                  isRead: false
+                }, ...prev];
+              });
+
+              if (currentView === 'admin-board') {
+                setLiveAdminAlert({
+                  code: nb.code,
+                  customerName: nb.customerName,
+                  excursionTitle: nb.excursionTitle,
+                  date: nb.date,
+                  guests: nb.guests,
+                  total: nb.totalPriceUSD,
+                  source: isPayway ? 'Payway Online' : (nb.source === 'mostrador-san-martin' ? 'Mostrador Asesor' : 'Web')
+                });
+              }
+            });
+          }
+        } else {
+          knownBookingIdsRef.current = new Set(freshList.map(b => b.id));
+          bookingsHydratedRef.current = true;
+        }
+
+        localStorage.setItem('grupovision_bookings', JSON.stringify(freshList));
+        setBookings(freshList);
+      } catch {
+        // Silent retry on next interval
+      }
+    };
+
+    syncBookingsFromServer();
+    const intervalId = setInterval(syncBookingsFromServer, 15000);
+    const onFocus = () => syncBookingsFromServer();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncBookingsFromServer();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [currentView]);
 
   // Language & Internationalization State
   const [currentLang, setCurrentLang] = useState<LanguageCode>(() => {
@@ -582,17 +666,21 @@ export default function App() {
     }
 
     const statusOrder: Booking['status'][] = ['BACKLOG', 'COTIZACION', 'CONFIRMADA', 'COMPLETADA'];
-    let updatedList: Booking[] = [];
+    let movedBooking: Booking | null = null;
     setBookings(prev => {
-      updatedList = prev.map(b => {
+      const updatedList = prev.map(b => {
         if (b.id !== id) return b;
         const currentIndex = statusOrder.indexOf(b.status);
         const nextIndex = direction === 'next' 
           ? Math.min(statusOrder.length - 1, currentIndex + 1)
           : Math.max(0, currentIndex - 1);
-        return { ...b, status: statusOrder[nextIndex] };
+        movedBooking = { ...b, status: statusOrder[nextIndex] };
+        return movedBooking;
       });
-      saveAllBookingsAsync(updatedList);
+      // Upsert ONLY the changed ticket so we never overwrite concurrent online Payway bookings on the server
+      if (movedBooking) {
+        saveBookingAsync(movedBooking);
+      }
       return updatedList;
     });
 
@@ -824,6 +912,7 @@ export default function App() {
     };
 
     // 1. Actualizar estado central de reservas y persistir en backend / localStorage
+    knownBookingIdsRef.current.add(newB.id);
     saveBookingAsync(newB);
     setBookings(prev => [newB, ...prev]);
 
@@ -866,6 +955,7 @@ export default function App() {
 
   // Sync a booking that was already persisted server-side by /api/payway/process-payment (no duplicate save)
   const handlePaywayBookingConfirmed = (confirmedBooking: Booking) => {
+    knownBookingIdsRef.current.add(confirmedBooking.id);
     setBookings(prev => {
       if (prev.some(b => b.id === confirmedBooking.id || b.code === confirmedBooking.code)) {
         return prev;
@@ -2075,6 +2165,12 @@ export default function App() {
                                     🏢 Mostrador
                                   </span>
                                 )}
+                                {(b.paymentDetails?.gateway === 'Payway' || b.source === 'mostrador-san-martin-payway' || (b.paymentMethod || '').toLowerCase().includes('payway')) && (
+                                  <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 border border-teal-200 font-mono text-[9px] font-bold inline-flex items-center gap-0.5">
+                                    <CreditCard className="w-2.5 h-2.5" />
+                                    Payway
+                                  </span>
+                                )}
                               </div>
 
                               <span className={`px-2 py-0.5 rounded text-[9px] font-mono font-bold ${
@@ -3009,6 +3105,7 @@ export default function App() {
           )}
           emittedBy="Web (Turista Sin Registro)"
           onSuccess={(newBooking) => {
+            knownBookingIdsRef.current.add(newBooking.id);
             setBookings(prev => [newBooking, ...prev]);
             setIsExcursionModalOpen(false);
 

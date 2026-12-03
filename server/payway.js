@@ -217,6 +217,77 @@ function validateBookingAmount(bookingData, clientAmount, isAdvisor, getExcursio
   return { valid: true, verifiedAmount: Math.round(amountNum) };
 }
 
+// Server-side anti-overbooking capacity validation before charging the customer's card
+function validateShiftCapacity(bookingData, existingBookings, getExcursions) {
+  const requestedGuests = Number(bookingData.guests) || 1;
+  if (requestedGuests <= 0) {
+    return { available: false, error: 'La cantidad de pasajeros debe ser al menos 1.' };
+  }
+  if (typeof getExcursions !== 'function' || !bookingData.date) {
+    return { available: true };
+  }
+
+  const excursions = getExcursions() || [];
+  const excursion = excursions.find(
+    (e) => (bookingData.excursionId && e.id === bookingData.excursionId) ||
+           (bookingData.excursionTitle && e.title === bookingData.excursionTitle)
+  );
+  if (!excursion) return { available: true };
+
+  // Check if date is blocked in excursion calendar
+  if (Array.isArray(excursion.blockedDates) && excursion.blockedDates.includes(bookingData.date)) {
+    return { available: false, error: `La fecha ${bookingData.date} no está habilitada para salidas de esta excursión.` };
+  }
+
+  const enabledShifts = Array.isArray(excursion.shifts)
+    ? excursion.shifts.filter((s) => s.enabled)
+    : [];
+
+  let matchedShift = null;
+  if (enabledShifts.length > 0) {
+    matchedShift = enabledShifts.find((s) => bookingData.shiftId && s.id === bookingData.shiftId) ||
+      enabledShifts.find((s) => bookingData.shiftTime && (s.time === bookingData.shiftTime || s.time.includes(bookingData.shiftTime) || bookingData.shiftTime.includes(s.time))) ||
+      enabledShifts[0];
+  }
+
+  const totalCapacity = matchedShift && Number(matchedShift.totalCapacity) > 0
+    ? Number(matchedShift.totalCapacity)
+    : 16;
+
+  const normTitle = String(excursion.title || '').toLowerCase().trim();
+  const bookedPax = (existingBookings || [])
+    .filter((b) => {
+      if (b.status === 'CANCELADO') return false;
+      if (b.date !== bookingData.date) return false;
+      const bTitle = String(b.excursionTitle || '').toLowerCase().trim();
+      const matchesTitle = bTitle === normTitle || bTitle.includes(normTitle) || normTitle.includes(bTitle);
+      if (!matchesTitle) return false;
+
+      if (matchedShift) {
+        if (b.shiftId && b.shiftId === matchedShift.id) return true;
+        if (b.shiftTime && matchedShift.time && (b.shiftTime === matchedShift.time || matchedShift.time.includes(b.shiftTime) || b.shiftTime.includes(matchedShift.time))) return true;
+        if (!b.shiftId && !b.shiftTime) {
+          return String(matchedShift.name || '').toLowerCase().includes('mañana') || String(matchedShift.name || '').toLowerCase().includes('principal');
+        }
+        return false;
+      }
+      return true;
+    })
+    .reduce((sum, b) => sum + (Number(b.guests) || 1), 0);
+
+  const availableSpots = Math.max(0, totalCapacity - bookedPax);
+  if (requestedGuests > availableSpots) {
+    return {
+      available: false,
+      error: availableSpots === 0
+        ? `No quedan cupos disponibles para "${excursion.title}" el ${bookingData.date} en ese turno.`
+        : `Solo quedan ${availableSpots} lugares disponibles para "${excursion.title}" el ${bookingData.date} (solicitaste ${requestedGuests}).`
+    };
+  }
+
+  return { available: true };
+}
+
 // Fetch supported payment methods from Payway
 let cachedPaymentMethods = null;
 let lastCacheTime = 0;
@@ -407,6 +478,15 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
           booking: duplicate,
           payment: duplicate.paymentDetails,
           idempotent: true
+        });
+      }
+
+      // Server-side anti-overbooking check BEFORE touching the customer's card
+      const capacityCheck = validateShiftCapacity(bookingData, existingBookings, getExcursions);
+      if (!capacityCheck.available) {
+        return res.status(409).json({
+          success: false,
+          error: capacityCheck.error
         });
       }
 
