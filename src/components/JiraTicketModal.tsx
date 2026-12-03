@@ -388,8 +388,13 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
                           Cobro Payway Online Aprobado
                         </span>
                         <span className="font-extrabold text-sm text-slate-900">
-                          {ticket.paymentDetails?.cardBrand || 'Tarjeta'} •••• {ticket.paymentDetails?.lastFourDigits || '****'} ({ticket.paymentDetails?.installments || 1} {Number(ticket.paymentDetails?.installments) === 1 ? 'cuota' : 'cuotas'})
+                          {ticket.paymentDetails?.cardBrand || 'Tarjeta'} •••• {ticket.paymentDetails?.lastFourDigits || ticket.paymentDetails?.lastFour || '****'} ({ticket.paymentDetails?.installments || 1} {Number(ticket.paymentDetails?.installments) === 1 ? 'cuota' : 'cuotas'})
                         </span>
+                        {ticket.paymentDetails?.authorizationCode && (
+                          <span className="text-[11px] font-mono text-emerald-700 block">
+                            Auth: {ticket.paymentDetails.authorizationCode}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="sm:text-right shrink-0">

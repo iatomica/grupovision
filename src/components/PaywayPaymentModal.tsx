@@ -75,6 +75,7 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
   const [pickupLocation, setPickupLocation] = useState(bookingData.pickupLocation || '');
 
   // Card details
+  const [cardType, setCardType] = useState<'credit' | 'debit'>('credit');
   const [cardNumber, setCardNumber] = useState('');
   const [cardHolderName, setCardHolderName] = useState('');
   const [docType, setDocType] = useState('DNI');
@@ -83,10 +84,21 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
   const [expiryYear, setExpiryYear] = useState('');
   const [securityCode, setSecurityCode] = useState('');
   const [installments, setInstallments] = useState<number>(1);
+  const [checkoutTxId, setCheckoutTxId] = useState<string>('');
 
   // Results
   const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(null);
   const [errorMessage, setErrorMessage] = useState<string>('');
+
+  // Reset modal state and generate fresh idempotency key on open
+  useEffect(() => {
+    if (isOpen) {
+      setStage('form');
+      setErrorMessage('');
+      setConfirmedBooking(null);
+      setCheckoutTxId(`GV-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`);
+    }
+  }, [isOpen]);
 
   // Sync initial bookingData if changed
   useEffect(() => {
@@ -121,6 +133,7 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
   // Submit Payment to Backend Payway endpoint
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (stage === 'processing') return;
 
     if (!customerName.trim() || !customerEmail.trim() || !customerPhone.trim()) {
       alert('Por favor, completá los datos de contacto del pasajero titular.');
@@ -143,6 +156,8 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
 
     try {
       const payload = {
+        cardType,
+        siteTransactionId: checkoutTxId || `GV-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
         cardData: {
           cardNumber: cleanCard,
           cardHolderName: cardHolderName.trim() || customerName.trim(),
@@ -160,7 +175,7 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
           pickupLocation: pickupLocation.trim() || 'A coordinar en Bariloche'
         },
         amount: amountARS,
-        installments: Number(installments) || 1,
+        installments: cardType === 'debit' ? 1 : (Number(installments) || 1),
         emittedBy
       };
 
@@ -178,11 +193,14 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
         onSuccess(data.booking);
       } else {
         setErrorMessage(data.error || 'No se pudo procesar la transacción con la tarjeta.');
+        // Generate a fresh siteTransactionId for any retry attempt
+        setCheckoutTxId(`GV-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`);
         setStage('error');
       }
     } catch (err: any) {
       console.error('[Payway UI] Error:', err);
       setErrorMessage(err.message || 'Error de conexión con la pasarela de pagos.');
+      setCheckoutTxId(`GV-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`);
       setStage('error');
     }
   };
@@ -347,20 +365,45 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                   </span>
                 </div>
 
-                {/* Card Number */}
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Número de Tarjeta *</label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      required
-                      maxLength={19}
-                      placeholder="4507 9900 0000 0001"
-                      value={cardNumber}
-                      onChange={handleCardNumberChange}
-                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-sm tracking-wider focus:outline-none focus:border-[#00A896] focus:bg-white transition-all font-semibold"
-                    />
-                    <CreditCard className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                {/* Card Type (Credit vs Debit) & Card Number */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Tipo de Tarjeta *</label>
+                    <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => setCardType('credit')}
+                        className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${cardType === 'credit' ? 'bg-white text-[#00A896] shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                      >
+                        Crédito
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCardType('debit');
+                          setInstallments(1);
+                        }}
+                        className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${cardType === 'debit' ? 'bg-white text-[#00A896] shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                      >
+                        Débito
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Número de Tarjeta *</label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        required
+                        maxLength={19}
+                        placeholder="4507 9900 0000 0001"
+                        value={cardNumber}
+                        onChange={handleCardNumberChange}
+                        className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-sm tracking-wider focus:outline-none focus:border-[#00A896] focus:bg-white transition-all font-semibold"
+                      />
+                      <CreditCard className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    </div>
                   </div>
                 </div>
 
@@ -453,13 +496,18 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                   <div className="col-span-3">
                     <label className="block font-medium text-slate-700 mb-1">Plan de Cuotas</label>
                     <select
-                      value={installments}
+                      value={cardType === 'debit' ? 1 : installments}
+                      disabled={cardType === 'debit'}
                       onChange={e => setInstallments(Number(e.target.value))}
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-medium text-xs focus:outline-none focus:border-[#00A896]"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-medium text-xs focus:outline-none focus:border-[#00A896] disabled:opacity-60"
                     >
-                      <option value={1}>1 pago de ${amountARS.toLocaleString('es-AR')} (Débito/Crédito)</option>
-                      <option value={3}>3 cuotas de ${Math.round(amountARS / 3).toLocaleString('es-AR')}</option>
-                      <option value={6}>6 cuotas de ${Math.round(amountARS / 6).toLocaleString('es-AR')}</option>
+                      <option value={1}>1 pago de ${amountARS.toLocaleString('es-AR')} ({cardType === 'debit' ? 'Débito' : 'Crédito'})</option>
+                      {cardType === 'credit' && (
+                        <>
+                          <option value={3}>3 cuotas de ${Math.round(amountARS / 3).toLocaleString('es-AR')}</option>
+                          <option value={6}>6 cuotas de ${Math.round(amountARS / 6).toLocaleString('es-AR')}</option>
+                        </>
+                      )}
                     </select>
                   </div>
                 </div>

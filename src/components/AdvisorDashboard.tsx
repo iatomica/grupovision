@@ -53,6 +53,7 @@ interface AdvisorDashboardProps {
   excursions: Excursion[];
   onUpdateTravelerDiscount: (travelerId: string, discountPercent: number) => void;
   onCreateBookingForTraveler: (bookingData: Omit<Booking, 'id' | 'code' | 'createdAt' | 'comments' | 'attachments'>) => void;
+  onPaywayBookingConfirmed?: (confirmedBooking: Booking) => void;
   onOpenTicketDetails: (booking: Booking) => void;
 }
 
@@ -62,6 +63,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   excursions,
   onUpdateTravelerDiscount,
   onCreateBookingForTraveler,
+  onPaywayBookingConfirmed,
   onOpenTicketDetails
 }) => {
   // Navigation: Kiosco POS (Principal) vs Historial de Tickets
@@ -1479,6 +1481,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
           amountARS={finalTotal}
           emittedBy="Thomas González (Asesor Mostrador)"
           bookingData={{
+            excursionId: selectedExcursion.id,
             excursionTitle: selectedExcursion.title,
             date: selectedDate,
             shiftTime: selectedShift,
@@ -1509,31 +1512,9 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
             totalPriceUSD: finalTotal
           }}
           onSuccess={(confirmedBooking) => {
-            // Sincronizar en el estado central para que impacte en App
-            onCreateBookingForTraveler({
-              customerName: confirmedBooking.customerName,
-              customerEmail: confirmedBooking.customerEmail,
-              customerPhone: confirmedBooking.customerPhone,
-              excursionTitle: confirmedBooking.excursionTitle,
-              date: confirmedBooking.date,
-              guests: confirmedBooking.guests,
-              paxBreakdown: confirmedBooking.paxBreakdown,
-              totalPriceUSD: confirmedBooking.totalPriceUSD,
-              pickupLocation: confirmedBooking.pickupLocation,
-              status: 'CONFIRMADA',
-              ticketType: 'Reserva',
-              priority: 'ALTA',
-              shiftTime: confirmedBooking.shiftTime,
-              shiftName: confirmedBooking.shiftName,
-              source: 'mostrador-san-martin-payway',
-              emittedBy: 'Thomas González (Asesor Mostrador)',
-              assignedGuide: 'Asignación Comercial Mostrador',
-              assignedVehicle: 'Minibus Habilitado',
-              operatorNotes: `Cobro Online Payway Aprobado (${confirmedBooking.paymentDetails?.transactionId || 'PWY'}) | Tarjeta ${confirmedBooking.paymentDetails?.cardBrand || 'Crédito'} ****${confirmedBooking.paymentDetails?.lastFourDigits || ''}`,
-              passengerList: confirmedBooking.passengerList,
-              paymentMethod: 'Payway Online',
-              paymentDetails: confirmedBooking.paymentDetails
-            });
+            // El backend /api/payway/process-payment ya persistió el ticket atómicamente en data/bookings.json.
+            // Sincronizamos el mismo registro en App.tsx sin volver a crear un booking duplicado.
+            onPaywayBookingConfirmed?.(confirmedBooking);
 
             setLastCreatedTicket({
               code: confirmedBooking.code,
@@ -1546,7 +1527,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
               passengersList: confirmedBooking.passengerList?.map(p => `${p.name} (${p.type})`) || [`${confirmedBooking.customerName} (Titular)`],
               total: confirmedBooking.totalPriceUSD,
               pickup: confirmedBooking.pickupLocation,
-              emittedBy: 'Thomas González (Asesor Mostrador - Payway)'
+              emittedBy: confirmedBooking.emittedBy || 'Thomas González (Asesor Mostrador - Payway)'
             });
             setIsPaywayModalOpen(false);
           }}

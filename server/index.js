@@ -10,6 +10,31 @@ import { registerPaywayRoutes } from './payway.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Load local .env file if present (never overrides environment variables injected by Coolify/Docker)
+(function loadLocalEnv() {
+  const envPath = path.resolve(__dirname, '../.env');
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eqIdx = line.indexOf('=');
+      if (eqIdx === -1) continue;
+      const key = line.slice(0, eqIdx).trim();
+      let val = line.slice(eqIdx + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (key && process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  } catch (err) {
+    console.warn('[Server] Could not read local .env file:', err.message);
+  }
+})();
+
 const app = express();
 const PORT = process.env.PORT || 3001;
 
@@ -343,7 +368,7 @@ app.delete('/api/bookings/:id', (req, res) => {
 // ==========================================
 // PAYWAY PAYMENT GATEWAY API (Direct & Tokenized)
 // ==========================================
-registerPaywayRoutes(app, { getBookings, saveBookings });
+registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions });
 
 // ==========================================
 // MEDIA LIBRARY API (WordPress Style)

@@ -864,6 +864,45 @@ export default function App() {
     });
   };
 
+  // Sync a booking that was already persisted server-side by /api/payway/process-payment (no duplicate save)
+  const handlePaywayBookingConfirmed = (confirmedBooking: Booking) => {
+    setBookings(prev => {
+      if (prev.some(b => b.id === confirmedBooking.id || b.code === confirmedBooking.code)) {
+        return prev;
+      }
+      return [confirmedBooking, ...prev];
+    });
+
+    setActivityLogs(prev => [
+      {
+        id: `log-${Date.now().toString().slice(-4)}`,
+        user: confirmedBooking.emittedBy || userName || 'Asesor Mostrador (Payway)',
+        action: `Cobró con Payway y emitió ticket ${confirmedBooking.code} para ${confirmedBooking.customerName} (${confirmedBooking.guests} pax) en "${confirmedBooking.excursionTitle}" - ID Payway: ${confirmedBooking.paymentDetails?.transactionId || 'OK'}`,
+        timestamp: 'Justo ahora',
+        type: 'ticket'
+      },
+      ...prev
+    ]);
+
+    handleAddNotification({
+      recipientEmail: 'admin@grupovision.tur.ar',
+      senderName: confirmedBooking.emittedBy || confirmedBooking.customerName,
+      ticketCode: confirmedBooking.code,
+      ticketId: confirmedBooking.id,
+      message: `Cobro Payway aprobado en mostrador para ${confirmedBooking.customerName}: "${confirmedBooking.excursionTitle}" (${confirmedBooking.guests} pax) el ${confirmedBooking.date}. Total: $${confirmedBooking.totalPriceUSD.toLocaleString('es-AR')} ARS.`
+    });
+
+    setLiveAdminAlert({
+      code: confirmedBooking.code,
+      customerName: confirmedBooking.customerName,
+      excursionTitle: confirmedBooking.excursionTitle,
+      date: confirmedBooking.date,
+      guests: confirmedBooking.guests,
+      total: confirmedBooking.totalPriceUSD,
+      source: 'Mostrador Payway'
+    });
+  };
+
   // Request Discount / Inquiry from Traveler Portal
   const handleRequestDiscountBooking = (excursionTitle: string, note: string) => {
     const currentTraveler = travelersList.find(tr => tr.email.toLowerCase() === userEmail.toLowerCase()) || travelersList[0];
@@ -2225,6 +2264,7 @@ export default function App() {
             excursions={excursionsList}
             onUpdateTravelerDiscount={handleUpdateTravelerDiscount}
             onCreateBookingForTraveler={handleCreateBookingForTraveler}
+            onPaywayBookingConfirmed={handlePaywayBookingConfirmed}
             onOpenTicketDetails={(b) => setSelectedTicket(b)}
           />
         </section>
