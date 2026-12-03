@@ -464,6 +464,11 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
                               ? `Destinatario: ${ticket.customerEmail}`
                               : 'Sin correo de pasajero registrado'}
                         </span>
+                        {!ticket.emailNotifications?.customerSent && ticket.emailNotifications?.customerError && (
+                          <span className="block text-[11px] font-medium text-amber-700 mt-0.5">
+                            No enviado: {ticket.emailNotifications.customerError}
+                          </span>
+                        )}
                         {emailFeedback && (
                           <span className={`block text-[11px] font-semibold mt-0.5 ${emailFeedback.type === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>
                             {emailFeedback.text}

@@ -420,32 +420,46 @@ export async function sendAdminBookingEmail(booking) {
   return { ...res, to: cfg.adminTo };
 }
 
-// Fire-and-forget dispatcher: NEVER throws or blocks payment approval
+// Fire-and-forget dispatcher: NEVER throws or blocks payment approval.
+// Sends sequentially with a short 650ms spacing to respect Resend free-tier 2 req/sec rate limit.
 export function sendOperationEmailsAsync(booking, onComplete = null) {
-  Promise.allSettled([
-    sendCustomerVoucherEmail(booking),
-    sendAdminBookingEmail(booking)
-  ])
-    .then(([custRes, adminRes]) => {
-      const customerResult = custRes.status === 'fulfilled' ? custRes.value : { ok: false, error: custRes.reason?.message };
-      const adminResult = adminRes.status === 'fulfilled' ? adminRes.value : { ok: false, error: adminRes.reason?.message };
-      const summary = {
-        customerSent: Boolean(customerResult.ok),
-        customerTo: customerResult.to || booking.customerEmail || null,
-        customerError: customerResult.ok || customerResult.skipped ? null : customerResult.error,
-        adminSent: Boolean(adminResult.ok),
-        adminError: adminResult.ok || adminResult.skipped ? null : adminResult.error,
-        lastSentAt: new Date().toISOString()
-      };
-      if (typeof onComplete === 'function') {
-        try { onComplete(summary); } catch (cbErr) {
-          console.warn('[Mailer] onComplete callback error:', cbErr.message);
-        }
+  (async () => {
+    let customerResult = { ok: false, skipped: true, error: null };
+    let adminResult = { ok: false, skipped: true, error: null };
+
+    try {
+      customerResult = await sendCustomerVoucherEmail(booking);
+    } catch (err) {
+      customerResult = { ok: false, error: err?.message || 'Customer email error' };
+    }
+
+    await new Promise((r) => setTimeout(r, 650));
+
+    try {
+      adminResult = await sendAdminBookingEmail(booking);
+    } catch (err) {
+      adminResult = { ok: false, error: err?.message || 'Admin email error' };
+    }
+
+    const summary = {
+      customerSent: Boolean(customerResult.ok),
+      customerTo: customerResult.to || booking.customerEmail || null,
+      customerError: customerResult.ok || customerResult.skipped ? null : customerResult.error,
+      adminSent: Boolean(adminResult.ok),
+      adminError: adminResult.ok || adminResult.skipped ? null : adminResult.error,
+      lastSentAt: new Date().toISOString()
+    };
+
+    if (typeof onComplete === 'function') {
+      try {
+        onComplete(summary);
+      } catch (cbErr) {
+        console.warn('[Mailer] onComplete callback error:', cbErr.message);
       }
-    })
-    .catch((err) => {
-      console.error('[Mailer] Unexpected error in async email dispatch:', err);
-    });
+    }
+  })().catch((err) => {
+    console.error('[Mailer] Unexpected error in async email dispatch:', err);
+  });
 }
 
 export function registerMailerRoutes(app, { getBookings, saveBookings }) {
