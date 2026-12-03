@@ -397,7 +397,7 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                         type="text"
                         required
                         maxLength={19}
-                        placeholder="4507 9900 0000 0001"
+                        placeholder="4507 9900 0000 4905"
                         value={cardNumber}
                         onChange={handleCardNumberChange}
                         className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-sm tracking-wider focus:outline-none focus:border-[#00A896] focus:bg-white transition-all font-semibold"

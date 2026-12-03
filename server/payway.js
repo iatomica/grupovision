@@ -153,7 +153,15 @@ function extractPaywayErrorMessage(resData, statusCode) {
   }
   if (Array.isArray(resData.validation_errors) && resData.validation_errors.length > 0) {
     const first = resData.validation_errors[0];
+    const param = String(first.param || '').toLowerCase();
+    if (param.includes('card') || param.includes('expiration') || param.includes('security')) {
+      return 'Datos de tarjeta inválidos o fecha de vencimiento expirada. Verificá número, vencimiento futuro (ej. 09/28) y CVV.';
+    }
     return `Datos inválidos para Payway (${first.code || 'validación'}): ${first.param || first.description || 'verificá los datos de la tarjeta'}`;
+  }
+  const fdErrors = resData?.fraud_detection?.status?.details?.validation_errors;
+  if (Array.isArray(fdErrors) && fdErrors.length > 0) {
+    return `Validación antifraude Payway: ${fdErrors[0].param || fdErrors[0].code}`;
   }
   if (resData.message) {
     return `Payway: ${resData.message}`;
@@ -537,7 +545,10 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
         installments: effectiveInstallments,
         description: String(bookingData.excursionTitle || 'Excursion Grupo Vision').slice(0, 60),
         payment_type: 'single',
-        sub_payments: []
+        sub_payments: [],
+        fraud_detection: {
+          send_to_cs: String(process.env.PAYWAY_SEND_TO_CS || 'false').toLowerCase() === 'true'
+        }
       };
 
       // STEP 2: Execute REAL charge against Payway API v2 using Private Key
