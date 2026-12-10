@@ -96,6 +96,13 @@ export interface KioskDict {
   needMoreTime: string;
   returningHomeIn: string;
   capacityConflictBanner: string;
+  cartEmptyPrompt: string;
+  cartViewDetails: string;
+  cartHideDetails: string;
+  cartStepOf: string;
+  payNowShort: string;
+  fullscreenEnter: string;
+  fullscreenExit: string;
 }
 
 export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
@@ -194,7 +201,14 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     doneNewCustomer: 'Listo · Finalizar',
     needMoreTime: '+30s más',
     returningHomeIn: 'Volviendo al inicio en',
-    capacityConflictBanner: 'Los cupos de ese turno se agotaron recién. Elegí otro horario o fecha (tus datos siguen guardados).'
+    capacityConflictBanner: 'Los cupos de ese turno se agotaron recién. Elegí otro horario o fecha (tus datos siguen guardados).',
+    cartEmptyPrompt: 'Elegí una excursión para comenzar',
+    cartViewDetails: 'Ver detalle',
+    cartHideDetails: 'Ocultar',
+    cartStepOf: 'Paso',
+    payNowShort: 'Pagar',
+    fullscreenEnter: 'Pantalla completa',
+    fullscreenExit: 'Salir pantalla completa'
   },
   pt: {
     brandSub: 'GRUPO VISIÓN BARILOCHE · AGÊNCIA OFICIAL 12044',
@@ -291,7 +305,14 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     doneNewCustomer: 'Pronto · Finalizar',
     needMoreTime: '+30s extras',
     returningHomeIn: 'Voltando ao início em',
-    capacityConflictBanner: 'As vagas deste turno acabaram agora. Escolha outro horário ou data (seus dados continuam salvos).'
+    capacityConflictBanner: 'As vagas deste turno acabaram agora. Escolha outro horário ou data (seus dados continuam salvos).',
+    cartEmptyPrompt: 'Escolha um passeio para começar',
+    cartViewDetails: 'Ver resumo',
+    cartHideDetails: 'Fechar',
+    cartStepOf: 'Etapa',
+    payNowShort: 'Pagar',
+    fullscreenEnter: 'Tela cheia',
+    fullscreenExit: 'Sair da tela cheia'
   },
   en: {
     brandSub: 'GRUPO VISIÓN BARILOCHE · OFFICIAL EVT 12044',
@@ -388,6 +409,13 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     doneNewCustomer: 'Done · Finish',
     needMoreTime: '+30s more',
     returningHomeIn: 'Returning to home in',
-    capacityConflictBanner: 'Seats for that departure just sold out. Please pick another time or date (your details are saved).'
+    capacityConflictBanner: 'Seats for that departure just sold out. Please pick another time or date (your details are saved).',
+    cartEmptyPrompt: 'Pick a tour to start your booking',
+    cartViewDetails: 'View cart',
+    cartHideDetails: 'Hide',
+    cartStepOf: 'Step',
+    payNowShort: 'Pay',
+    fullscreenEnter: 'Fullscreen',
+    fullscreenExit: 'Exit fullscreen'
   }
 };

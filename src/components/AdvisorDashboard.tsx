@@ -23,6 +23,8 @@ import {
   Sun,
   Percent,
   ChevronRight,
+  ChevronUp,
+  ChevronDown,
   CalendarDays,
   CreditCard,
   Lock,
@@ -38,7 +40,11 @@ import {
   Search,
   Building2,
   X,
-  Delete
+  Delete,
+  ShoppingBag,
+  Smartphone,
+  Download,
+  Share
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { TravelerUser } from '../data/usersData';
@@ -63,6 +69,7 @@ interface KioskConfig {
   staffPin: string;
   inactivitySeconds: number;
   allowPayAtCounter: boolean;
+  autoFullscreen: boolean;
 }
 
 const KIOSK_CONFIG_KEY = 'gv_kiosk_config_v1';
@@ -71,7 +78,8 @@ const DEFAULT_KIOSK_CONFIG: KioskConfig = {
   locationName: 'Mostrador San Martín 398',
   staffPin: '2026',
   inactivitySeconds: 90,
-  allowPayAtCounter: true
+  allowPayAtCounter: true,
+  autoFullscreen: true
 };
 
 function loadKioskConfig(): KioskConfig {
@@ -91,11 +99,61 @@ function loadKioskConfig(): KioskConfig {
         : DEFAULT_KIOSK_CONFIG.inactivitySeconds,
       allowPayAtCounter: typeof parsed.allowPayAtCounter === 'boolean'
         ? parsed.allowPayAtCounter
-        : DEFAULT_KIOSK_CONFIG.allowPayAtCounter
+        : DEFAULT_KIOSK_CONFIG.allowPayAtCounter,
+      autoFullscreen: typeof parsed.autoFullscreen === 'boolean'
+        ? parsed.autoFullscreen
+        : DEFAULT_KIOSK_CONFIG.autoFullscreen
     };
   } catch {
     return DEFAULT_KIOSK_CONFIG;
   }
+}
+
+function getFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  const doc = document as any;
+  return (
+    doc.fullscreenElement ||
+    doc.webkitFullscreenElement ||
+    doc.mozFullScreenElement ||
+    doc.msFullscreenElement ||
+    null
+  );
+}
+
+function isNativeFullscreenSupported(): boolean {
+  if (typeof document === 'undefined') return false;
+  const doc = document as any;
+  const el = document.documentElement as any;
+  const enabled =
+    doc.fullscreenEnabled ??
+    doc.webkitFullscreenEnabled ??
+    doc.mozFullScreenEnabled ??
+    doc.msFullscreenEnabled;
+  if (enabled === false) return false;
+  return Boolean(
+    el.requestFullscreen ||
+      el.webkitRequestFullscreen ||
+      el.mozRequestFullScreen ||
+      el.msRequestFullscreen
+  );
+}
+
+function detectStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  const mqFullscreen = window.matchMedia?.('(display-mode: fullscreen)')?.matches;
+  const mqStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches;
+  const iosStandalone = Boolean((window.navigator as any)?.standalone);
+  return Boolean(mqFullscreen || mqStandalone || iosStandalone);
+}
+
+function detectIsIOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
 }
 
 function saveKioskConfig(cfg: KioskConfig) {
@@ -177,11 +235,35 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   }, [kioskMode, onRefreshCatalog]);
 
   // =========================================================================
-  // HARDWARE: WAKE LOCK & FULLSCREEN
+  // HARDWARE: WAKE LOCK, CROSS-DEVICE FULLSCREEN & PWA INSTALL
   // =========================================================================
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const wakeLockRef = useRef<any>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState<boolean>(() =>
+    Boolean(getFullscreenElement())
+  );
+  const [isStandalonePwa, setIsStandalonePwa] = useState<boolean>(() => detectStandalonePwa());
+  const [isImmersiveMode, setIsImmersiveMode] = useState<boolean>(() => detectStandalonePwa());
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
+  const [showFullscreenTipModal, setShowFullscreenTipModal] = useState(false);
+  const [fullscreenToast, setFullscreenToast] = useState<string | null>(null);
+  const userExitedFullscreenRef = useRef(false);
+  const isIOSDevice = useMemo(() => detectIsIOS(), []);
+  const nativeFsSupported = useMemo(() => isNativeFullscreenSupported(), []);
+
+  // Unified fullscreen indicator (Native API, Reinforced Immersive Shell, or Installed PWA)
+  const isFullscreen = isNativeFullscreen || isImmersiveMode || isStandalonePwa;
+
+  // Mobile floating cart sheet open state
+  const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
+
+  const showFsToast = useCallback((msg: string) => {
+    setFullscreenToast(msg);
+    window.setTimeout(() => {
+      setFullscreenToast((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  }, []);
 
   const requestWakeLock = useCallback(async () => {
     try {
@@ -197,6 +279,15 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     }
   }, []);
 
+  // Sync html.kiosk-immersive class for edge-to-edge lock on mobile & tablets
+  useEffect(() => {
+    const active = isImmersiveMode || isNativeFullscreen;
+    document.documentElement.classList.toggle('kiosk-immersive', active);
+    return () => {
+      document.documentElement.classList.remove('kiosk-immersive');
+    };
+  }, [isImmersiveMode, isNativeFullscreen]);
+
   useEffect(() => {
     requestWakeLock();
     const onVisChange = () => {
@@ -205,28 +296,170 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
       }
     };
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const active = Boolean(getFullscreenElement());
+      setIsNativeFullscreen(active);
+      if (active) {
+        setIsImmersiveMode(true);
+      }
     };
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e);
+    };
+    const onAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsStandalonePwa(true);
+      setIsImmersiveMode(true);
+      setShowFullscreenTipModal(false);
+      showFsToast('App Kiosco instalada en Pantalla Completa');
+    };
+    const onDisplayModeChange = () => {
+      const standalone = detectStandalonePwa();
+      setIsStandalonePwa(standalone);
+      if (standalone) setIsImmersiveMode(true);
+    };
+
+    const fsEvents = [
+      'fullscreenchange',
+      'webkitfullscreenchange',
+      'mozfullscreenchange',
+      'MSFullscreenChange'
+    ];
     document.addEventListener('visibilitychange', onVisChange);
-    document.addEventListener('fullscreenchange', onFsChange);
+    fsEvents.forEach((ev) => document.addEventListener(ev, onFsChange));
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    window.addEventListener('appinstalled', onAppInstalled);
+    const mqStandalone = window.matchMedia?.('(display-mode: standalone)');
+    const mqFullscreen = window.matchMedia?.('(display-mode: fullscreen)');
+    mqStandalone?.addEventListener?.('change', onDisplayModeChange);
+    mqFullscreen?.addEventListener?.('change', onDisplayModeChange);
+
     return () => {
       document.removeEventListener('visibilitychange', onVisChange);
-      document.removeEventListener('fullscreenchange', onFsChange);
+      fsEvents.forEach((ev) => document.removeEventListener(ev, onFsChange));
+      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', onAppInstalled);
+      mqStandalone?.removeEventListener?.('change', onDisplayModeChange);
+      mqFullscreen?.removeEventListener?.('change', onDisplayModeChange);
       wakeLockRef.current?.release?.().catch?.(() => {});
     };
-  }, [requestWakeLock]);
+  }, [requestWakeLock, showFsToast]);
 
-  const toggleFullscreen = async () => {
+  const enterFullscreen = useCallback(
+    async (silent = false) => {
+      userExitedFullscreenRef.current = false;
+      requestWakeLock();
+      setIsImmersiveMode(true);
+
+      const el = document.documentElement as any;
+      let enteredNative = false;
+
+      if (isNativeFullscreenSupported()) {
+        try {
+          if (el.requestFullscreen) {
+            try {
+              await el.requestFullscreen({ navigationUI: 'hide' });
+            } catch {
+              await el.requestFullscreen();
+            }
+            enteredNative = Boolean(getFullscreenElement());
+          } else if (el.webkitRequestFullscreen) {
+            await el.webkitRequestFullscreen();
+            enteredNative = true;
+          } else if (el.mozRequestFullScreen) {
+            await el.mozRequestFullScreen();
+            enteredNative = true;
+          } else if (el.msRequestFullscreen) {
+            await el.msRequestFullscreen();
+            enteredNative = true;
+          }
+        } catch {
+          enteredNative = false;
+        }
+      }
+
+      if (enteredNative) {
+        setIsNativeFullscreen(true);
+        if (!silent) showFsToast('Pantalla completa activa');
+        return;
+      }
+
+      // Mobile / iOS Safari / WebView Reinforced Immersive Fallback
+      try {
+        window.scrollTo(0, 1);
+      } catch {
+        // ignore
+      }
+      if (!silent) {
+        if (isStandalonePwa) {
+          showFsToast('Modo App Pantalla Completa activo');
+        } else {
+          setShowFullscreenTipModal(true);
+        }
+      }
+    },
+    [isStandalonePwa, requestWakeLock, showFsToast]
+  );
+
+  const exitFullscreen = useCallback(async () => {
+    userExitedFullscreenRef.current = true;
+    setIsImmersiveMode(false);
+    setShowFullscreenTipModal(false);
+    const doc = document as any;
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
+      if (getFullscreenElement()) {
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+        else if (doc.mozCancelFullScreen) await doc.mozCancelFullScreen();
+        else if (doc.msExitFullscreen) await doc.msExitFullscreen();
       }
     } catch {
-      // Ignore if unsupported by browser (e.g. iOS Safari uses Add to Home Screen)
+      // ignore exit errors
+    } finally {
+      setIsNativeFullscreen(false);
     }
-  };
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (isNativeFullscreen || isImmersiveMode) {
+      await exitFullscreen();
+    } else {
+      await enterFullscreen(false);
+    }
+  }, [isNativeFullscreen, isImmersiveMode, enterFullscreen, exitFullscreen]);
+
+  const triggerPwaInstall = useCallback(async () => {
+    if (!deferredInstallPrompt) return;
+    try {
+      deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice?.outcome === 'accepted') {
+        setDeferredInstallPrompt(null);
+        setShowFullscreenTipModal(false);
+      }
+    } catch {
+      // ignore
+    }
+  }, [deferredInstallPrompt]);
+
+  const scrollKioskTop = useCallback(() => {
+    try {
+      scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+      window.scrollTo(0, 0);
+    }
+  }, []);
+
+  const goToStep = useCallback(
+    (step: 1 | 2 | 3 | 4) => {
+      setIsMobileCartOpen(false);
+      setKioskStep(step);
+      scrollKioskTop();
+    },
+    [scrollKioskTop]
+  );
 
   // =========================================================================
   // CONNECTIVITY MONITOR (ONLINE / OFFLINE + /api/health HEARTBEAT)
@@ -511,6 +744,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     setPinEntry('');
     setPinError(false);
     setIsStaffDrawerOpen(false);
+    setIsMobileCartOpen(false);
     setLastCreatedTicket(null);
     setCapacityConflictMsg(null);
     setKioskStep(1);
@@ -534,11 +768,20 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     setGuestNotes('');
     setAdvisorDiscountPercent(0);
     setKioskMode('attract');
-  }, [kioskConfig.locationName, tomorrowStr]);
+    scrollKioskTop();
+  }, [kioskConfig.locationName, tomorrowStr, scrollKioskTop]);
 
   // Start flow from Attract Screen (optionally setting language)
   const startKioskFlow = (lang?: KioskLang) => {
     if (lang) setKioskLang(lang);
+    if (
+      kioskConfig.autoFullscreen &&
+      !userExitedFullscreenRef.current &&
+      !isFullscreen &&
+      nativeFsSupported
+    ) {
+      enterFullscreen(true);
+    }
     setLeadPassenger({
       name: '',
       phone: '',
@@ -546,8 +789,10 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
       email: '',
       hotel: kioskConfig.locationName
     });
+    setIsMobileCartOpen(false);
     setKioskStep(1);
     setKioskMode('flow');
+    scrollKioskTop();
   };
 
   // =========================================================================
@@ -573,7 +818,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
         lastActivityRef.current = Date.now();
       }
     };
-    events.forEach((ev) => window.addEventListener(ev, handler, { passive: true }));
+    events.forEach((ev) => window.addEventListener(ev, handler, { passive: true, capture: true }));
 
     const intervalId = window.setInterval(() => {
       // Never timeout while Payway is actively charging or while Staff drawer is open
@@ -593,7 +838,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     }, 1000);
 
     return () => {
-      events.forEach((ev) => window.removeEventListener(ev, handler));
+      events.forEach((ev) => window.removeEventListener(ev, handler, { capture: true }));
       window.clearInterval(intervalId);
     };
   }, [
@@ -822,19 +1067,87 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   }, [bookings, historySearch]);
 
   // =========================================================================
+  // CART CONTEXTUAL PRIMARY ACTION (SHARED BY DESKTOP STICKY & MOBILE FLOATING)
+  // =========================================================================
+  const cartPrimaryAction = useMemo(() => {
+    if (kioskStep === 1) {
+      return {
+        label: t.selectExcursion,
+        shortLabel: t.next,
+        disabled: !selectedExcursion,
+        isPay: false,
+        onClick: () => goToStep(2)
+      };
+    }
+    if (kioskStep === 2) {
+      return {
+        label: t.next,
+        shortLabel: t.next,
+        disabled: !isSelectedSlotBookable || totalGuests < 1,
+        isPay: false,
+        onClick: () => goToStep(3)
+      };
+    }
+    if (kioskStep === 3) {
+      return {
+        label: t.next,
+        shortLabel: t.next,
+        disabled: !isStep3Valid,
+        isPay: false,
+        onClick: () => goToStep(4)
+      };
+    }
+    return {
+      label: isOnline ? t.payCardCta : t.payCardOffline,
+      shortLabel: t.payNowShort,
+      disabled: !isOnline || !selectedExcursion || !activeShiftSummary,
+      isPay: true,
+      onClick: () => {
+        setIsMobileCartOpen(false);
+        setIsPaywayModalOpen(true);
+      }
+    };
+  }, [
+    kioskStep,
+    t,
+    selectedExcursion,
+    isSelectedSlotBookable,
+    totalGuests,
+    isStep3Valid,
+    isOnline,
+    activeShiftSummary,
+    goToStep
+  ]);
+
+  const fullscreenStatusLabel = isNativeFullscreen
+    ? 'Pantalla Completa Nativa'
+    : isStandalonePwa
+    ? 'App Fullscreen (PWA)'
+    : isImmersiveMode
+    ? 'Modo Inmersivo Activo'
+    : 'Ventana Navegador';
+
+  // =========================================================================
   // RENDER: ATTRACT SCREEN (PANTALLA DE REPOSO FULLSCREEN)
   // =========================================================================
   const heroExcursion = displayExcursions[attractIdx] || displayExcursions[0];
 
   return (
-    <div className="min-h-screen w-full bg-slate-950 flex flex-col select-none relative overflow-x-hidden">
+    <div
+      ref={scrollContainerRef}
+      className={
+        isImmersiveMode
+          ? 'fixed inset-0 z-[50] h-[100dvh] w-screen overflow-y-auto overflow-x-clip overscroll-none bg-slate-950 flex flex-col select-none'
+          : 'min-h-[100dvh] w-full bg-slate-950 flex flex-col select-none relative overflow-x-clip'
+      }
+    >
       {/* ================================================================= */}
       {/* MODE 1: ATTRACT SCREEN (IDLE / WELCOME)                           */}
       {/* ================================================================= */}
       {kioskMode === 'attract' && (
         <div
           onClick={() => startKioskFlow()}
-          className="relative min-h-screen w-full flex flex-col justify-between overflow-hidden cursor-pointer"
+          className="relative min-h-[100dvh] w-full flex flex-col justify-between overflow-hidden cursor-pointer pt-safe pb-safe"
         >
           {/* Rotating Full-Bleed Background */}
           <AnimatePresence mode="wait">
@@ -897,10 +1210,17 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
               <button
                 type="button"
                 onClick={toggleFullscreen}
-                className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white backdrop-blur-md border border-white/15 cursor-pointer"
-                title="Pantalla Completa"
+                className={`px-3 py-2.5 rounded-xl backdrop-blur-md border cursor-pointer flex items-center gap-1.5 text-xs font-bold transition-all active:scale-95 ${
+                  isFullscreen
+                    ? 'bg-[#00A896]/25 border-[#00A896]/50 text-emerald-200 hover:bg-[#00A896]/35'
+                    : 'bg-white/10 hover:bg-white/20 text-white border-white/15'
+                }`}
+                title={isFullscreen ? t.fullscreenExit : t.fullscreenEnter}
               >
                 {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                <span className="hidden md:inline">
+                  {isFullscreen ? t.fullscreenExit : t.fullscreenEnter}
+                </span>
               </button>
 
               <button
@@ -991,28 +1311,28 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
       {/* MODE 2: ACTIVE 4-STEP SELF-SERVICE FLOW                           */}
       {/* ================================================================= */}
       {kioskMode === 'flow' && (
-        <div className="min-h-screen w-full bg-[#F8FAFC] flex flex-col">
+        <div className="min-h-[100dvh] w-full bg-[#F8FAFC] flex flex-col">
           {/* Sticky Kiosk Top Bar */}
-          <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 px-4 sm:px-6 py-3 shadow-md">
-            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 px-3 sm:px-6 py-2.5 sm:py-3 pt-safe shadow-md">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
               {/* Brand & Location */}
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#00A896] text-white font-black text-base flex items-center justify-center">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#00A896] text-white font-black text-sm sm:text-base flex items-center justify-center shrink-0">
                   GV
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="font-black text-sm sm:text-base tracking-tight leading-none">
                     GRUPO VISIÓN
                   </div>
-                  <div className="text-[11px] font-mono text-slate-400 flex items-center gap-1 mt-0.5">
-                    <MapPin className="w-3 h-3 text-[#00A896]" />
-                    <span>{kioskConfig.locationName}</span>
+                  <div className="text-[10px] sm:text-[11px] font-mono text-slate-400 flex items-center gap-1 mt-0.5 truncate">
+                    <MapPin className="w-3 h-3 text-[#00A896] shrink-0" />
+                    <span className="truncate">{kioskConfig.locationName}</span>
                   </div>
                 </div>
               </div>
 
-              {/* Right Controls: Online, Lang, Cancel/Home, Staff PIN */}
-              <div className="flex items-center gap-2">
+              {/* Right Controls: Online, Lang, Fullscreen, Cancel/Home, Staff PIN */}
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <span
                   className={`hidden md:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-mono font-bold items-center gap-1.5 border ${
                     isOnline
@@ -1031,7 +1351,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       key={code}
                       type="button"
                       onClick={() => setKioskLang(code)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold uppercase transition-all cursor-pointer ${
+                      className={`px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold uppercase transition-all cursor-pointer ${
                         kioskLang === code
                           ? 'bg-[#00A896] text-white shadow-xs'
                           : 'text-slate-400 hover:text-white'
@@ -1042,14 +1362,28 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                   ))}
                 </div>
 
+                {/* Fullscreen / Immersive Toggle */}
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className={`p-2 sm:p-2.5 rounded-xl border cursor-pointer active:scale-95 transition-all ${
+                    isFullscreen
+                      ? 'bg-[#00A896]/20 border-[#00A896]/40 text-emerald-300 hover:bg-[#00A896]/30'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700'
+                  }`}
+                  title={isFullscreen ? t.fullscreenExit : t.fullscreenEnter}
+                >
+                  {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+
                 {/* Home / Reset Button */}
                 <button
                   type="button"
                   onClick={resetToAttract}
-                  className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95"
+                  className="px-2.5 sm:px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{t.cancelRestart}</span>
+                  <span className="hidden xs:inline sm:inline">{t.cancelRestart}</span>
                 </button>
 
                 {/* Discreet Staff PIN button */}
@@ -1060,7 +1394,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                     setPinError(false);
                     setIsPinModalOpen(true);
                   }}
-                  className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
+                  className="p-2 sm:p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
                   title={t.staff}
                 >
                   <Lock className="w-4 h-4 text-[#00A896]" />
@@ -1080,10 +1414,10 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
             </div>
           )}
 
-          {/* MAIN WORKSPACE */}
-          <div className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+          {/* MAIN WORKSPACE (extra bottom padding on mobile for floating fixed-bottom cart bar) */}
+          <div className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-5 pb-36 lg:pb-10 space-y-4 sm:space-y-5">
             {/* 4-Step Touch Progress Bar */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-2.5 shadow-xs flex items-center justify-between gap-1 overflow-x-auto">
+            <div className="bg-white border border-slate-200 rounded-2xl p-2 sm:p-2.5 shadow-xs flex items-center justify-between gap-1 overflow-x-auto">
               {[
                 { num: 1 as const, label: t.step1 },
                 { num: 2 as const, label: t.step2 },
@@ -1098,7 +1432,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                     <button
                       type="button"
                       disabled={!allowed}
-                      onClick={() => allowed && setKioskStep(st.num)}
+                      onClick={() => allowed && goToStep(st.num)}
                       className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all shrink-0 ${
                         isActive
                           ? 'bg-[#00A896] text-white shadow-md shadow-[#00A896]/25'
@@ -1276,7 +1610,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       <button
                         type="button"
                         disabled={!selectedExcursion}
-                        onClick={() => setKioskStep(2)}
+                        onClick={() => goToStep(2)}
                         className="px-8 py-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-[#00A896]/25 flex items-center gap-2 cursor-pointer active:scale-95"
                       >
                         <span>{t.selectExcursion}</span>
@@ -1530,7 +1864,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                     <div className="flex items-center justify-between pt-4 border-t border-slate-100">
                       <button
                         type="button"
-                        onClick={() => setKioskStep(1)}
+                        onClick={() => goToStep(1)}
                         className="px-5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm flex items-center gap-2 cursor-pointer"
                       >
                         <ArrowLeft className="w-4 h-4" />
@@ -1539,7 +1873,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       <button
                         type="button"
                         disabled={!isSelectedSlotBookable || totalGuests < 1}
-                        onClick={() => setKioskStep(3)}
+                        onClick={() => goToStep(3)}
                         className="px-8 py-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-[#00A896]/25 flex items-center gap-2 cursor-pointer active:scale-95"
                       >
                         <span>{t.next}</span>
@@ -1762,7 +2096,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                     <div className="flex items-center justify-between pt-4 border-t border-slate-100">
                       <button
                         type="button"
-                        onClick={() => setKioskStep(2)}
+                        onClick={() => goToStep(2)}
                         className="px-5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm flex items-center gap-2 cursor-pointer"
                       >
                         <ArrowLeft className="w-4 h-4" />
@@ -1771,7 +2105,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       <button
                         type="button"
                         disabled={!isStep3Valid}
-                        onClick={() => setKioskStep(4)}
+                        onClick={() => goToStep(4)}
                         className="px-8 py-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-[#00A896]/25 flex items-center gap-2 cursor-pointer active:scale-95"
                       >
                         <span>{t.next}</span>
@@ -1916,7 +2250,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                     <div className="pt-2 border-t border-slate-100">
                       <button
                         type="button"
-                        onClick={() => setKioskStep(3)}
+                        onClick={() => goToStep(3)}
                         className="px-5 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm inline-flex items-center gap-2 cursor-pointer"
                       >
                         <ArrowLeft className="w-4 h-4" />
@@ -1927,19 +2261,179 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                 )}
               </div>
 
-              {/* RIGHT COLUMN: LIVE ORDER SUMMARY CARD */}
-              <div className="lg:col-span-4 bg-white border border-slate-200 rounded-3xl p-5 shadow-sm space-y-4 lg:sticky lg:top-24">
-                <div className="border-b-2 border-dashed border-slate-200 pb-3 text-center">
-                  <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 font-bold block">
-                    {t.brandSub}
+              {/* RIGHT COLUMN: FIXED / STICKY CART RAIL (DESKTOP & LANDSCAPE TABLETS >= 1024px) */}
+              <aside className="hidden lg:flex lg:flex-col lg:col-span-4 bg-white border border-slate-200 rounded-3xl shadow-md overflow-hidden lg:sticky lg:top-[84px] lg:self-start lg:max-h-[calc(100dvh-6.5rem)]">
+                {/* Cart Header */}
+                <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#00A896]/20 text-[#00A896] flex items-center justify-center shrink-0">
+                      <ShoppingBag className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-mono font-black text-sm tracking-wide leading-none">
+                        {t.summaryTitle}
+                      </h3>
+                      <span className="text-[10px] font-mono text-slate-400 block mt-0.5 truncate">
+                        {t.cartStepOf} {kioskStep}/4
+                      </span>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-white/10 text-[#00A896] font-mono text-[11px] font-bold shrink-0">
+                    {totalGuests} pax
                   </span>
-                  <h3 className="font-mono font-black text-base text-slate-900 mt-0.5">
-                    {t.summaryTitle}
-                  </h3>
                 </div>
 
-                {selectedExcursion && (
-                  <div className="h-24 w-full rounded-2xl overflow-hidden border border-slate-200 relative">
+                {/* Cart Scrollable Body */}
+                <div className="p-5 space-y-4 overflow-y-auto flex-1">
+                  {selectedExcursion ? (
+                    <div className="h-28 w-full rounded-2xl overflow-hidden border border-slate-200 relative shrink-0">
+                      <img
+                        src={selectedExcursion.image}
+                        alt={selectedExcursion.title}
+                        className="w-full h-full object-cover"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).src =
+                            '/images/excursiones/circuito-chico.webp';
+                        }}
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-transparent flex flex-col justify-end p-3">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-300 font-bold">
+                          {selectedExcursion.category}
+                        </span>
+                        <span className="text-white font-extrabold text-sm line-clamp-1">
+                          {selectedExcursion.title}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center space-y-1.5">
+                      <Compass className="w-6 h-6 text-[#00A896] mx-auto opacity-75" />
+                      <p className="text-xs font-semibold text-slate-500">{t.cartEmptyPrompt}</p>
+                    </div>
+                  )}
+
+                  <div className="space-y-2.5 font-mono text-xs text-slate-700">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">{t.excursionLabel}:</span>
+                      <span className="font-bold text-slate-900 text-right truncate max-w-[180px]">
+                        {selectedExcursion?.title || '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">{t.dateShiftLabel}:</span>
+                      <span className="font-bold text-slate-900 text-right">
+                        {selectedExcursion ? selectedDate : '—'}
+                        {selectedExcursion && activeShiftSummary
+                          ? ` · ${activeShiftSummary.shift.time}`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">{t.pickupLabel}:</span>
+                      <span className="font-medium text-slate-700 text-right truncate max-w-[170px]">
+                        {leadPassenger.hotel.trim() || kioskConfig.locationName}
+                      </span>
+                    </div>
+
+                    {/* Itemized Pax Breakdown */}
+                    {selectedExcursion && (
+                      <div className="border-t border-dashed border-slate-200 pt-2.5 space-y-1 text-[11px] text-slate-600">
+                        {adultsCount > 0 && (
+                          <div className="flex justify-between">
+                            <span>
+                              {adultsCount} × {t.adults}
+                            </span>
+                            <span>${(adultsCount * adultPrice).toLocaleString('es-AR')}</span>
+                          </div>
+                        )}
+                        {childrenCount > 0 && (
+                          <div className="flex justify-between">
+                            <span>
+                              {childrenCount} × {t.children}
+                            </span>
+                            <span>${(childrenCount * childPrice).toLocaleString('es-AR')}</span>
+                          </div>
+                        )}
+                        {seniorsCount > 0 && (
+                          <div className="flex justify-between">
+                            <span>
+                              {seniorsCount} × {t.seniors}
+                            </span>
+                            <span>${(seniorsCount * seniorPrice).toLocaleString('es-AR')}</span>
+                          </div>
+                        )}
+                        {infantsCount > 0 && (
+                          <div className="flex justify-between text-slate-400">
+                            <span>
+                              {infantsCount} × {t.infants}
+                            </span>
+                            <span>{t.freeLabel}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="border-t border-dashed border-slate-200 pt-3 space-y-1">
+                      <div className="flex justify-between text-slate-500">
+                        <span>{t.subtotal}:</span>
+                        <span>${subtotal.toLocaleString('es-AR')} ARS</span>
+                      </div>
+                      {discountAmount > 0 && (
+                        <div className="flex justify-between text-emerald-600 font-bold">
+                          <span>
+                            {t.discount} ({advisorDiscountPercent}%):
+                          </span>
+                          <span>-${discountAmount.toLocaleString('es-AR')} ARS</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between items-baseline text-base font-black text-slate-900 pt-2 border-t border-slate-200">
+                        <span>{t.total}:</span>
+                        <span className="text-xl text-[#00A896]">
+                          ${finalTotal.toLocaleString('es-AR')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Pinned Primary Action inside Sticky Cart */}
+                <div className="p-4 bg-slate-50 border-t border-slate-200 shrink-0">
+                  <button
+                    type="button"
+                    disabled={cartPrimaryAction.disabled}
+                    onClick={cartPrimaryAction.onClick}
+                    className="w-full py-3.5 px-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-xs sm:text-sm rounded-2xl shadow-md shadow-[#00A896]/25 flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition-all"
+                  >
+                    {cartPrimaryAction.isPay ? (
+                      <CreditCard className="w-4 h-4 shrink-0" />
+                    ) : null}
+                    <span className="truncate">{cartPrimaryAction.label}</span>
+                    {!cartPrimaryAction.isPay ? (
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    ) : null}
+                  </button>
+                </div>
+              </aside>
+            </div>
+          </div>
+
+          {/* =============================================================== */}
+          {/* MOBILE & PORTRAIT TABLET: FLOATING FIXED-BOTTOM CART DOCK       */}
+          {/* =============================================================== */}
+          <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 px-3 pb-3 pt-1 pb-safe pointer-events-none">
+            <motion.div
+              initial={{ y: 24, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              className="pointer-events-auto max-w-2xl mx-auto bg-slate-900/95 backdrop-blur-xl text-white border border-slate-700/90 rounded-2xl shadow-2xl shadow-slate-950/60 p-2.5 flex items-center justify-between gap-2.5"
+            >
+              {/* Left: Live Summary Trigger (opens expandable bottom sheet) */}
+              <button
+                type="button"
+                onClick={() => setIsMobileCartOpen((prev) => !prev)}
+                className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer active:opacity-80"
+              >
+                <div className="relative w-11 h-11 rounded-xl overflow-hidden bg-slate-800 border border-slate-700 shrink-0 flex items-center justify-center">
+                  {selectedExcursion ? (
                     <img
                       src={selectedExcursion.image}
                       alt={selectedExcursion.title}
@@ -1949,63 +2443,240 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                           '/images/excursiones/circuito-chico.webp';
                       }}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent flex items-end p-2.5">
-                      <span className="text-white font-bold text-xs line-clamp-1">
-                        {selectedExcursion.title}
-                      </span>
-                    </div>
-                  </div>
-                )}
+                  ) : (
+                    <ShoppingBag className="w-5 h-5 text-[#00A896]" />
+                  )}
+                  <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-[#00A896] text-white font-mono font-black text-[10px] flex items-center justify-center shadow-sm">
+                    {totalGuests}
+                  </span>
+                </div>
 
-                <div className="space-y-2.5 font-mono text-xs text-slate-700">
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">{t.excursionLabel}:</span>
-                    <span className="font-bold text-slate-900 text-right truncate max-w-[170px]">
-                      {selectedExcursion?.title || '—'}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-extrabold text-xs text-white truncate">
+                      {selectedExcursion ? selectedExcursion.title : t.cartEmptyPrompt}
                     </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">{t.dateShiftLabel}:</span>
-                    <span className="font-bold text-slate-900 text-right">
-                      {selectedDate}
-                      {activeShiftSummary ? ` · ${activeShiftSummary.shift.time}` : ''}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">{t.paxLabel}:</span>
-                    <span className="font-bold text-slate-900 text-right">
-                      {totalGuests} pax
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">{t.pickupLabel}:</span>
-                    <span className="font-medium text-slate-700 text-right truncate max-w-[160px]">
-                      {leadPassenger.hotel.trim() || kioskConfig.locationName}
-                    </span>
-                  </div>
-
-                  <div className="border-t border-dashed border-slate-200 pt-3 space-y-1">
-                    <div className="flex justify-between text-slate-500">
-                      <span>{t.subtotal}:</span>
-                      <span>${subtotal.toLocaleString('es-AR')} ARS</span>
-                    </div>
-                    {discountAmount > 0 && (
-                      <div className="flex justify-between text-emerald-600 font-bold">
-                        <span>{t.discount}:</span>
-                        <span>-${discountAmount.toLocaleString('es-AR')} ARS</span>
-                      </div>
+                    {isMobileCartOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-[#00A896] shrink-0" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5 text-[#00A896] shrink-0" />
                     )}
-                    <div className="flex justify-between text-base font-black text-slate-900 pt-1.5 border-t border-slate-200">
-                      <span>{t.total}:</span>
-                      <span className="text-[#00A896]">
-                        ${finalTotal.toLocaleString('es-AR')}
+                  </div>
+                  <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+                    <span className="font-mono font-black text-sm text-[#00A896]">
+                      ${finalTotal.toLocaleString('es-AR')}{' '}
+                      <span className="text-[10px] text-slate-300 font-bold">ARS</span>
+                    </span>
+                    {selectedExcursion && (
+                      <span className="text-[10px] font-mono text-slate-400 truncate">
+                        · {selectedDate}
+                        {activeShiftSummary ? ` ${activeShiftSummary.shift.time}` : ''}
                       </span>
-                    </div>
+                    )}
+                    <span className="text-[10px] font-bold text-slate-300 underline decoration-slate-500">
+                      {isMobileCartOpen ? t.cartHideDetails : t.cartViewDetails}
+                    </span>
                   </div>
                 </div>
-              </div>
-            </div>
+              </button>
+
+              {/* Right: Contextual Primary CTA */}
+              <button
+                type="button"
+                disabled={cartPrimaryAction.disabled}
+                onClick={cartPrimaryAction.onClick}
+                className="shrink-0 px-4 py-3 bg-[#00A896] hover:bg-[#028090] disabled:opacity-35 text-white font-black text-xs rounded-xl shadow-lg shadow-[#00A896]/30 flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+              >
+                {cartPrimaryAction.isPay ? (
+                  <CreditCard className="w-4 h-4" />
+                ) : null}
+                <span>{cartPrimaryAction.shortLabel}</span>
+                {!cartPrimaryAction.isPay ? (
+                  <ArrowRight className="w-4 h-4" />
+                ) : null}
+              </button>
+            </motion.div>
           </div>
+
+          {/* =============================================================== */}
+          {/* MOBILE EXPANDABLE CART BOTTOM SHEET                             */}
+          {/* =============================================================== */}
+          <AnimatePresence>
+            {isMobileCartOpen && (
+              <>
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => setIsMobileCartOpen(false)}
+                  className="lg:hidden fixed inset-0 z-[54] bg-slate-950/65 backdrop-blur-xs"
+                />
+                <motion.div
+                  initial={{ y: '100%' }}
+                  animate={{ y: 0 }}
+                  exit={{ y: '100%' }}
+                  transition={{ type: 'spring', damping: 28, stiffness: 320 }}
+                  className="lg:hidden fixed inset-x-0 bottom-0 z-[55] bg-white rounded-t-3xl shadow-2xl max-h-[82dvh] flex flex-col overflow-hidden pb-safe"
+                >
+                  {/* Handle & Sheet Header */}
+                  <div className="pt-2.5 pb-3 px-5 border-b border-slate-200 flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-[#00A896]/15 text-[#00A896] flex items-center justify-center">
+                        <ShoppingBag className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="font-mono font-black text-sm text-slate-900">
+                          {t.summaryTitle}
+                        </h3>
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {t.cartStepOf} {kioskStep}/4 · {totalGuests} pax
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsMobileCartOpen(false)}
+                      className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Sheet Body */}
+                  <div className="p-5 overflow-y-auto space-y-4">
+                    {selectedExcursion ? (
+                      <div className="h-28 w-full rounded-2xl overflow-hidden border border-slate-200 relative">
+                        <img
+                          src={selectedExcursion.image}
+                          alt={selectedExcursion.title}
+                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).src =
+                              '/images/excursiones/circuito-chico.webp';
+                          }}
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-transparent flex flex-col justify-end p-3">
+                          <span className="text-[10px] font-mono uppercase text-emerald-300 font-bold">
+                            {selectedExcursion.category}
+                          </span>
+                          <span className="text-white font-extrabold text-sm">
+                            {selectedExcursion.title}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs font-semibold text-slate-500">
+                        {t.cartEmptyPrompt}
+                      </div>
+                    )}
+
+                    <div className="space-y-2 font-mono text-xs text-slate-700">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">{t.dateShiftLabel}:</span>
+                        <span className="font-bold text-slate-900 text-right">
+                          {selectedExcursion ? selectedDate : '—'}
+                          {selectedExcursion && activeShiftSummary
+                            ? ` · ${activeShiftSummary.shift.name} (${activeShiftSummary.shift.time})`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">{t.pickupLabel}:</span>
+                        <span className="font-medium text-slate-700 text-right truncate max-w-[200px]">
+                          {leadPassenger.hotel.trim() || kioskConfig.locationName}
+                        </span>
+                      </div>
+
+                      {selectedExcursion && (
+                        <div className="border-t border-dashed border-slate-200 pt-2.5 space-y-1 text-xs">
+                          {adultsCount > 0 && (
+                            <div className="flex justify-between">
+                              <span>
+                                {adultsCount} × {t.adults} (${adultPrice.toLocaleString('es-AR')})
+                              </span>
+                              <span className="font-bold">
+                                ${(adultsCount * adultPrice).toLocaleString('es-AR')} ARS
+                              </span>
+                            </div>
+                          )}
+                          {childrenCount > 0 && (
+                            <div className="flex justify-between">
+                              <span>
+                                {childrenCount} × {t.children} (${childPrice.toLocaleString('es-AR')})
+                              </span>
+                              <span className="font-bold">
+                                ${(childrenCount * childPrice).toLocaleString('es-AR')} ARS
+                              </span>
+                            </div>
+                          )}
+                          {seniorsCount > 0 && (
+                            <div className="flex justify-between">
+                              <span>
+                                {seniorsCount} × {t.seniors} (${seniorPrice.toLocaleString('es-AR')})
+                              </span>
+                              <span className="font-bold">
+                                ${(seniorsCount * seniorPrice).toLocaleString('es-AR')} ARS
+                              </span>
+                            </div>
+                          )}
+                          {infantsCount > 0 && (
+                            <div className="flex justify-between text-slate-400">
+                              <span>
+                                {infantsCount} × {t.infants}
+                              </span>
+                              <span>{t.freeLabel}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="border-t border-slate-200 pt-3 space-y-1">
+                        <div className="flex justify-between text-slate-500">
+                          <span>{t.subtotal}:</span>
+                          <span>${subtotal.toLocaleString('es-AR')} ARS</span>
+                        </div>
+                        {discountAmount > 0 && (
+                          <div className="flex justify-between text-emerald-600 font-bold">
+                            <span>
+                              {t.discount} ({advisorDiscountPercent}%):
+                            </span>
+                            <span>-${discountAmount.toLocaleString('es-AR')} ARS</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between items-baseline text-lg font-black text-slate-900 pt-1.5 border-t border-slate-200">
+                          <span>{t.total}:</span>
+                          <span className="text-[#00A896]">
+                            ${finalTotal.toLocaleString('es-AR')} ARS
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Sheet Footer Action */}
+                  <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsMobileCartOpen(false)}
+                      className="px-4 py-3.5 rounded-2xl bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+                    >
+                      {t.cartHideDetails}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cartPrimaryAction.disabled}
+                      onClick={cartPrimaryAction.onClick}
+                      className="flex-1 py-3.5 px-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {cartPrimaryAction.isPay ? <CreditCard className="w-4 h-4" /> : null}
+                      <span className="truncate">{cartPrimaryAction.label}</span>
+                      {!cartPrimaryAction.isPay ? <ArrowRight className="w-4 h-4" /> : null}
+                    </button>
+                  </div>
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>
         </div>
       )}
 
@@ -2013,7 +2684,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
       {/* MODE 3: POST-BOOKING SUCCESS SCREEN WITH QR + 40s AUTO-RESET      */}
       {/* ================================================================= */}
       {kioskMode === 'success' && lastCreatedTicket && (
-        <div className="min-h-screen w-full bg-slate-950 text-white flex items-center justify-center p-4 sm:p-8">
+        <div className="min-h-[100dvh] w-full bg-slate-950 text-white flex items-center justify-center p-4 sm:p-8 pt-safe pb-safe">
           <motion.div
             initial={{ opacity: 0, scale: 0.96 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -2491,6 +3162,57 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       </span>
                     </label>
 
+                    <label className="flex items-center gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={configDraft.autoFullscreen}
+                        onChange={(e) =>
+                          setConfigDraft((p) => ({ ...p, autoFullscreen: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-[#00A896]"
+                      />
+                      <span className="text-xs font-bold text-slate-800">
+                        Activar Pantalla Completa automáticamente al iniciar un pedido (Tablets Android / Desktop)
+                      </span>
+                    </label>
+
+                    {/* Fullscreen & Device Status Box */}
+                    <div className="p-3.5 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                          Estado Pantalla Completa
+                        </div>
+                        <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                          <Smartphone className="w-3.5 h-3.5" />
+                          <span>{fullscreenStatusLabel}</span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={toggleFullscreen}
+                          className="px-3.5 py-2 bg-white/15 hover:bg-white/25 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {isFullscreen ? (
+                            <Minimize2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <Maximize2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isFullscreen ? 'Salir Pantalla Completa' : 'Activar Pantalla Completa'}</span>
+                        </button>
+                        {deferredInstallPrompt && !isStandalonePwa && (
+                          <button
+                            type="button"
+                            onClick={triggerPwaInstall}
+                            className="px-3.5 py-2 bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Instalar App Kiosco</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
                     <div className="flex flex-wrap items-center gap-3 pt-2">
                       <button
                         type="button"
@@ -2498,14 +3220,6 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                         className="px-6 py-3 bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs rounded-xl cursor-pointer"
                       >
                         Guardar Configuración en esta Tablet
-                      </button>
-                      <button
-                        type="button"
-                        onClick={toggleFullscreen}
-                        className="px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
-                      >
-                        {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                        <span>{isFullscreen ? 'Salir Pantalla Completa' : 'Activar Pantalla Completa'}</span>
                       </button>
                       {configSavedFlash && (
                         <span className="text-xs font-bold text-emerald-600 flex items-center gap-1">
@@ -2609,6 +3323,114 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
               </div>
             </motion.div>
           </div>
+        )}
+      </AnimatePresence>
+      {/* ================================================================= */}
+      {/* FULLSCREEN MOBILE / iOS / PWA INSTALLATION HELPER MODAL           */}
+      {/* ================================================================= */}
+      <AnimatePresence>
+        {showFullscreenTipModal && (
+          <div
+            onClick={() => setShowFullscreenTipModal(false)}
+            className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+          >
+            <motion.div
+              onClick={(e) => e.stopPropagation()}
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              className="bg-white text-slate-900 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-[#00A896]/15 text-[#00A896] flex items-center justify-center shrink-0">
+                    <Maximize2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-black text-base text-slate-900 leading-tight">
+                      Modo Inmersivo Activo
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Vista reforzada borde a borde para móvil / tablet
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowFullscreenTipModal(false)}
+                  className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {deferredInstallPrompt ? (
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2.5">
+                  <p className="text-xs text-emerald-950 font-semibold leading-relaxed">
+                    Instalá <strong>GV Kiosco</strong> en este dispositivo para abrirlo en{' '}
+                    <strong>pantalla completa real sin barra de direcciones</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={triggerPwaInstall}
+                    className="w-full py-3 bg-[#00A896] hover:bg-[#028090] text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Instalar App Kiosco (Fullscreen Real)</span>
+                  </button>
+                </div>
+              ) : isIOSDevice ? (
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs text-slate-700">
+                  <p className="font-bold text-slate-900">
+                    En iPhone / iPad, Apple bloquea el botón fullscreen dentro de Safari:
+                  </p>
+                  <ol className="list-decimal list-inside space-y-1.5 text-slate-600">
+                    <li>
+                      Tocá el ícono <strong className="inline-flex items-center gap-0.5 text-slate-900"><Share className="w-3.5 h-3.5" /> Compartir</strong> en la barra del navegador.
+                    </li>
+                    <li>
+                      Elegí <strong className="text-slate-900">"Agregar a pantalla de inicio"</strong>.
+                    </li>
+                    <li>
+                      Abrí el ícono <strong className="text-slate-900">GV Kiosco</strong>: abrirá sin barra URL y 100% fullscreen.
+                    </li>
+                  </ol>
+                </div>
+              ) : (
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs text-slate-700">
+                  <p className="font-bold text-slate-900">
+                    Este navegador restringe el Fullscreen nativo:
+                  </p>
+                  <p className="text-slate-600">
+                    Activamos el <strong>Modo Inmersivo</strong> sin márgenes. Para ocultar por completo la barra del navegador, abrí el menú del navegador y tocá <strong>"Agregar a la pantalla principal / Instalar app"</strong>.
+                  </p>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowFullscreenTipModal(false)}
+                className="w-full py-3.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-2xl cursor-pointer"
+              >
+                Seguir en Modo Inmersivo aquí
+              </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* FULLSCREEN STATUS TOAST */}
+      <AnimatePresence>
+        {fullscreenToast && (
+          <motion.div
+            initial={{ opacity: 0, y: -16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -16 }}
+            className="fixed top-4 left-1/2 -translate-x-1/2 z-[90] px-4 py-2 rounded-full bg-slate-900/95 text-emerald-300 border border-[#00A896]/40 shadow-xl text-xs font-mono font-bold flex items-center gap-2 pointer-events-none"
+          >
+            <Maximize2 className="w-3.5 h-3.5 text-[#00A896]" />
+            <span>{fullscreenToast}</span>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>

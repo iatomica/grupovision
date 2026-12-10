@@ -1113,7 +1113,7 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col selection:bg-[#00A896] selection:text-white font-sans overflow-x-hidden w-full max-w-full">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col selection:bg-[#00A896] selection:text-white font-sans overflow-x-clip w-full max-w-full">
       
       {/* 1. TOP UTILITY BAR (Oculta en Modo Kiosco Tablet) */}
       {userRole && currentView !== 'advisor-board' && (

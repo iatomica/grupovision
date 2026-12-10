@@ -4,8 +4,9 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.json" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#0F172A" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="GV Kiosco" />
@@ -18,7 +19,7 @@
     <!-- Preload Critical Above-The-Fold Hero Image -->
     <link rel="preload" href="/images/hero.webp" as="image" type="image/webp" fetchpriority="high">
   </head>
-  <body class="bg-[#F8FAFC] text-slate-900 antialiased selection:bg-[#00A896] selection:text-white font-sans overflow-x-hidden">
+  <body class="bg-[#F8FAFC] text-slate-900 antialiased selection:bg-[#00A896] selection:text-white font-sans overflow-x-clip">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
