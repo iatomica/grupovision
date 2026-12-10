@@ -1,44 +1,55 @@
-import React, { useState, useMemo } from 'react';
-import { 
-  User, 
-  UserPlus, 
-  Users, 
-  Plus, 
-  Trash2, 
-  Calendar, 
-  Clock, 
-  MapPin, 
-  Check, 
-  CheckCircle, 
-  ArrowRight, 
-  ArrowLeft, 
-  Search, 
-  Ticket, 
-  Sparkles, 
-  AlertTriangle, 
-  ShieldCheck, 
-  Phone, 
-  Mail, 
-  Compass, 
-  Mountain, 
-  Waves, 
-  Sun, 
-  ExternalLink, 
-  Copy, 
-  ShoppingBag, 
-  DollarSign, 
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import {
+  User,
+  UserPlus,
+  Users,
+  Plus,
+  Minus,
+  Trash2,
+  Calendar,
+  Clock,
+  MapPin,
+  Check,
+  CheckCircle,
+  ArrowRight,
+  ArrowLeft,
+  Ticket,
+  Sparkles,
+  AlertTriangle,
+  ShieldCheck,
+  Compass,
+  Mountain,
+  Waves,
+  Sun,
   Percent,
-  UserCheck,
   ChevronRight,
-  Luggage,
   CalendarDays,
-  CreditCard
+  CreditCard,
+  Lock,
+  Unlock,
+  Wifi,
+  WifiOff,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Settings,
+  LogOut,
+  QrCode,
+  Search,
+  Building2,
+  X,
+  Delete
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { TravelerUser } from '../data/usersData';
 import { Booking } from './JiraTicketModal';
 import { Excursion } from '../data/excursionsData';
 import { PaywayPaymentModal } from './PaywayPaymentModal';
+import {
+  getDayLiveCapacity,
+  getNextAvailableDeparture
+} from '../utils/calendarCapacity';
+import { KIOSK_TRANSLATIONS, KioskLang } from '../data/kioskTranslations';
 
 interface AdditionalPassenger {
   id: string;
@@ -47,60 +58,249 @@ interface AdditionalPassenger {
   dni?: string;
 }
 
+interface KioskConfig {
+  locationName: string;
+  staffPin: string;
+  inactivitySeconds: number;
+  allowPayAtCounter: boolean;
+}
+
+const KIOSK_CONFIG_KEY = 'gv_kiosk_config_v1';
+
+const DEFAULT_KIOSK_CONFIG: KioskConfig = {
+  locationName: 'Mostrador San Martín 398',
+  staffPin: '2026',
+  inactivitySeconds: 90,
+  allowPayAtCounter: true
+};
+
+function loadKioskConfig(): KioskConfig {
+  try {
+    const raw = localStorage.getItem(KIOSK_CONFIG_KEY);
+    if (!raw) return DEFAULT_KIOSK_CONFIG;
+    const parsed = JSON.parse(raw);
+    return {
+      locationName: typeof parsed.locationName === 'string' && parsed.locationName.trim()
+        ? parsed.locationName
+        : DEFAULT_KIOSK_CONFIG.locationName,
+      staffPin: typeof parsed.staffPin === 'string' && /^\d{4}$/.test(parsed.staffPin)
+        ? parsed.staffPin
+        : DEFAULT_KIOSK_CONFIG.staffPin,
+      inactivitySeconds: typeof parsed.inactivitySeconds === 'number' && parsed.inactivitySeconds >= 30
+        ? parsed.inactivitySeconds
+        : DEFAULT_KIOSK_CONFIG.inactivitySeconds,
+      allowPayAtCounter: typeof parsed.allowPayAtCounter === 'boolean'
+        ? parsed.allowPayAtCounter
+        : DEFAULT_KIOSK_CONFIG.allowPayAtCounter
+    };
+  } catch {
+    return DEFAULT_KIOSK_CONFIG;
+  }
+}
+
+function saveKioskConfig(cfg: KioskConfig) {
+  try {
+    localStorage.setItem(KIOSK_CONFIG_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface AdvisorDashboardProps {
   travelers: TravelerUser[];
   bookings: Booking[];
   excursions: Excursion[];
   onUpdateTravelerDiscount: (travelerId: string, discountPercent: number) => void;
-  onCreateBookingForTraveler: (bookingData: Omit<Booking, 'id' | 'code' | 'createdAt' | 'comments' | 'attachments'>) => void;
+  onCreateBookingForTraveler: (
+    bookingData: Omit<Booking, 'id' | 'code' | 'createdAt' | 'comments' | 'attachments'>
+  ) => void;
   onPaywayBookingConfirmed?: (confirmedBooking: Booking) => void;
   onOpenTicketDetails: (booking: Booking) => void;
+  currentUserName?: string;
+  onLogout?: () => void;
+  onRefreshCatalog?: () => void;
 }
 
 export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
-  travelers,
   bookings,
   excursions,
-  onUpdateTravelerDiscount,
   onCreateBookingForTraveler,
   onPaywayBookingConfirmed,
-  onOpenTicketDetails
+  onOpenTicketDetails,
+  currentUserName = 'Asesor Comercial',
+  onLogout,
+  onRefreshCatalog
 }) => {
-  // Navigation: Kiosco POS (Principal) vs Historial de Tickets
-  const [activeTab, setActiveTab] = useState<'kiosk' | 'history'>('kiosk');
-
-  // Kiosk Step Stepper: 1. Pasajeros | 2. Excursión | 3. Fecha & Turno | 4. Confirmar
+  // =========================================================================
+  // KIOSK CONFIGURATION, MODE & LANGUAGE
+  // =========================================================================
+  const [kioskConfig, setKioskConfig] = useState<KioskConfig>(() => loadKioskConfig());
+  const [kioskMode, setKioskMode] = useState<'attract' | 'flow' | 'success'>('attract');
+  const [kioskLang, setKioskLang] = useState<KioskLang>('es');
   const [kioskStep, setKioskStep] = useState<1 | 2 | 3 | 4>(1);
+  const t = KIOSK_TRANSLATIONS[kioskLang];
+
+  // Clock for attract screen & top bar
+  const [nowClock, setNowClock] = useState<string>(() =>
+    new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })
+  );
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowClock(new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }));
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Attract screen carousel index
+  const activeExcursions = useMemo(
+    () => excursions.filter((ex) => ex.category !== 'Fuera de Temporada'),
+    [excursions]
+  );
+  const displayExcursions = activeExcursions.length > 0 ? activeExcursions : excursions;
+  const [attractIdx, setAttractIdx] = useState(0);
+
+  useEffect(() => {
+    if (kioskMode !== 'attract' || displayExcursions.length <= 1) return;
+    const id = window.setInterval(() => {
+      setAttractIdx((prev) => (prev + 1) % displayExcursions.length);
+    }, 6000);
+    return () => window.clearInterval(id);
+  }, [kioskMode, displayExcursions.length]);
+
+  // Silent catalog & capacity refresh ONLY while idle on Attract screen
+  useEffect(() => {
+    if (kioskMode !== 'attract' || !onRefreshCatalog) return;
+    const id = window.setInterval(() => {
+      onRefreshCatalog();
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, [kioskMode, onRefreshCatalog]);
 
   // =========================================================================
-  // FASE 1: PASAJEROS (SIN DIRECTORIO ESTÁTICO - ENTRADA DIRECTA)
+  // HARDWARE: WAKE LOCK & FULLSCREEN
   // =========================================================================
-  const [leadPassenger, setLeadPassenger] = useState({
-    name: '',
-    phone: '',
-    dni: '',
-    email: '',
-    hotel: ''
-  });
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockRef = useRef<any>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Lista dinámica de acompañantes (si es 1 solo, se puede agregar con +)
-  const [additionalPassengers, setAdditionalPassengers] = useState<AdditionalPassenger[]>([]);
+  const requestWakeLock = useCallback(async () => {
+    try {
+      if ('wakeLock' in navigator && (navigator as any).wakeLock?.request) {
+        wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
+        setWakeLockActive(true);
+        wakeLockRef.current.addEventListener?.('release', () => {
+          setWakeLockActive(false);
+        });
+      }
+    } catch {
+      setWakeLockActive(false);
+    }
+  }, []);
 
-  // Manual guest count overrides (para cuando el asesor sólo quiere indicar cantidad rápido)
-  const [extraAdultsCount, setExtraAdultsCount] = useState<number>(0);
-  const [extraChildrenCount, setExtraChildrenCount] = useState<number>(0);
+  useEffect(() => {
+    requestWakeLock();
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestWakeLock();
+      }
+    };
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      document.removeEventListener('fullscreenchange', onFsChange);
+      wakeLockRef.current?.release?.().catch?.(() => {});
+    };
+  }, [requestWakeLock]);
 
-  // Descuento discrecional que otorga el asesor (ej: 0%, 10%, 15%)
-  const [advisorDiscountPercent, setAdvisorDiscountPercent] = useState<number>(0);
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore if unsupported by browser (e.g. iOS Safari uses Add to Home Screen)
+    }
+  };
 
   // =========================================================================
-  // FASE 2: EXCURSIÓN SELECCIONADA (ESTILO MCDONALD'S TOUCH)
+  // CONNECTIVITY MONITOR (ONLINE / OFFLINE + /api/health HEARTBEAT)
+  // =========================================================================
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const wasOfflineRef = useRef(false);
+
+  const checkHealth = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsOnline(false);
+      wasOfflineRef.current = true;
+      return;
+    }
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch('/api/health', {
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (res.ok) {
+        if (wasOfflineRef.current) {
+          wasOfflineRef.current = false;
+          onRefreshCatalog?.();
+        }
+        setIsOnline(true);
+      } else {
+        wasOfflineRef.current = true;
+        setIsOnline(false);
+      }
+    } catch {
+      wasOfflineRef.current = true;
+      setIsOnline(false);
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  }, [onRefreshCatalog]);
+
+  useEffect(() => {
+    checkHealth();
+    const onOnline = () => checkHealth();
+    const onOffline = () => {
+      wasOfflineRef.current = true;
+      setIsOnline(false);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    const id = window.setInterval(checkHealth, 25000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.clearInterval(id);
+    };
+  }, [checkHealth]);
+
+  // =========================================================================
+  // STEP 1: EXCURSION SELECTION
   // =========================================================================
   const [categoryFilter, setCategoryFilter] = useState<string>('TODAS');
-  const [selectedExcursion, setSelectedExcursion] = useState<Excursion | null>(excursions[0] || null);
+  const [selectedExcursion, setSelectedExcursion] = useState<Excursion | null>(null);
+
+  const filteredExcursions = useMemo(() => {
+    if (categoryFilter === 'TODAS') return displayExcursions;
+    return displayExcursions.filter(
+      (ex) =>
+        ex.category.toLowerCase().includes(categoryFilter.toLowerCase()) ||
+        ex.title.toLowerCase().includes(categoryFilter.toLowerCase())
+    );
+  }, [displayExcursions, categoryFilter]);
 
   // =========================================================================
-  // FASE 3: FECHA, TURNO & LOGÍSTICA
+  // STEP 2: DATE, LIVE SHIFT CAPACITY & PASSENGER COUNTS
   // =========================================================================
   const tomorrowStr = useMemo(() => {
     const d = new Date();
@@ -109,1361 +309,1935 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   }, []);
 
   const [selectedDate, setSelectedDate] = useState<string>(tomorrowStr);
-  const [selectedShift, setSelectedShift] = useState<string>('09:00 hs');
-  const [pickupOption, setPickupOption] = useState<string>('Oficina San Martín 398');
-  const [advisorNotes, setAdvisorNotes] = useState<string>('');
+  const [selectedShiftId, setSelectedShiftId] = useState<string>('');
+  const [adultsCount, setAdultsCount] = useState<number>(2);
+  const [childrenCount, setChildrenCount] = useState<number>(0);
+  const [seniorsCount, setSeniorsCount] = useState<number>(0);
+  const [infantsCount, setInfantsCount] = useState<number>(0);
+  const [capacityConflictMsg, setCapacityConflictMsg] = useState<string | null>(null);
+
+  // Generate next 14 days for quick touch selection
+  const next14Days = useMemo(() => {
+    const out: Array<{ dateStr: string; dayShort: string; dayNum: string; monthShort: string }> = [];
+    const locale = kioskLang === 'pt' ? 'pt-BR' : kioskLang === 'en' ? 'en-US' : 'es-AR';
+    const base = new Date();
+    for (let i = 0; i < 14; i++) {
+      const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i);
+      const dateStr = d.toISOString().split('T')[0];
+      out.push({
+        dateStr,
+        dayShort: d.toLocaleDateString(locale, { weekday: 'short' }).replace('.', ''),
+        dayNum: String(d.getDate()),
+        monthShort: d.toLocaleDateString(locale, { month: 'short' }).replace('.', '')
+      });
+    }
+    return out;
+  }, [kioskLang]);
+
+  // Live capacity for selected excursion + date
+  const dayCapacity = useMemo(() => {
+    if (!selectedExcursion || !selectedDate) return null;
+    return getDayLiveCapacity(selectedExcursion, selectedDate, bookings);
+  }, [selectedExcursion, selectedDate, bookings]);
+
+  const activeShiftSummary = useMemo(() => {
+    if (!dayCapacity || dayCapacity.shiftsSummary.length === 0) return null;
+    const found = dayCapacity.shiftsSummary.find((s) => s.shift.id === selectedShiftId);
+    if (found && !found.isSoldOut && !found.isAdvanceBlocked) return found;
+    return (
+      dayCapacity.shiftsSummary.find((s) => !s.isSoldOut && !s.isAdvanceBlocked) ||
+      dayCapacity.shiftsSummary[0]
+    );
+  }, [dayCapacity, selectedShiftId]);
+
+  // Auto-sync selectedShiftId when date/excursion changes
+  useEffect(() => {
+    if (activeShiftSummary && activeShiftSummary.shift.id !== selectedShiftId) {
+      setSelectedShiftId(activeShiftSummary.shift.id);
+    }
+  }, [activeShiftSummary, selectedShiftId]);
+
+  const isSelectedSlotBookable = Boolean(
+    dayCapacity &&
+      dayCapacity.isOperational &&
+      !dayCapacity.isBlocked &&
+      !dayCapacity.isPast &&
+      activeShiftSummary &&
+      !activeShiftSummary.isSoldOut &&
+      !activeShiftSummary.isAdvanceBlocked &&
+      activeShiftSummary.availableSpots > 0
+  );
+
+  const maxSpotsForSlot = isSelectedSlotBookable ? activeShiftSummary!.availableSpots : 0;
+  const totalGuests = adultsCount + childrenCount + seniorsCount + infantsCount;
+
+  // Clamp passenger count if user switches to a date/shift with fewer available spots
+  useEffect(() => {
+    if (maxSpotsForSlot > 0 && totalGuests > maxSpotsForSlot) {
+      let excess = totalGuests - maxSpotsForSlot;
+      let inf = infantsCount;
+      let ch = childrenCount;
+      let sr = seniorsCount;
+      let ad = adultsCount;
+      const takeInf = Math.min(inf, excess); inf -= takeInf; excess -= takeInf;
+      const takeCh = Math.min(ch, excess); ch -= takeCh; excess -= takeCh;
+      const takeSr = Math.min(sr, excess); sr -= takeSr; excess -= takeSr;
+      if (excess > 0) ad = Math.max(1, ad - excess);
+      setInfantsCount(inf);
+      setChildrenCount(ch);
+      setSeniorsCount(sr);
+      setAdultsCount(ad);
+    }
+  }, [maxSpotsForSlot]);
+
+  // Helper when user picks an excursion in Step 1: auto-select its next available date
+  const handleSelectExcursion = (ex: Excursion) => {
+    setSelectedExcursion(ex);
+    setCapacityConflictMsg(null);
+    const nextDep = getNextAvailableDeparture(ex, bookings);
+    if (nextDep) {
+      setSelectedDate(nextDep.dateStr);
+    } else {
+      setSelectedDate(tomorrowStr);
+    }
+    setSelectedShiftId('');
+  };
 
   // =========================================================================
-  // RESULTADO: MODAL DE ÉXITO POST-PEDIDO
+  // STEP 3: GUEST DETAILS (ZERO CROSS-CUSTOMER PRIVACY LEAK)
   // =========================================================================
+  const [leadPassenger, setLeadPassenger] = useState({
+    name: '',
+    phone: '',
+    dni: '',
+    email: '',
+    hotel: kioskConfig.locationName
+  });
+  const [showCompanions, setShowCompanions] = useState(false);
+  const [additionalPassengers, setAdditionalPassengers] = useState<AdditionalPassenger[]>([]);
+  const [guestNotes, setGuestNotes] = useState('');
+
+  // Staff-only discretionary discount (auto-resets on finish/idle)
+  const [advisorDiscountPercent, setAdvisorDiscountPercent] = useState<number>(0);
+
+  // =========================================================================
+  // PRICING (4 PASSENGER VARIANTS)
+  // =========================================================================
+  const adultPrice = selectedExcursion?.priceNum || 0;
+  const childPrice =
+    typeof selectedExcursion?.priceChild === 'number'
+      ? selectedExcursion.priceChild
+      : Math.round(adultPrice * 0.8);
+  const seniorPrice =
+    typeof selectedExcursion?.priceSenior === 'number'
+      ? selectedExcursion.priceSenior
+      : adultPrice;
+
+  const subtotal =
+    adultsCount * adultPrice +
+    childrenCount * childPrice +
+    seniorsCount * seniorPrice; // Infants $0
+  const discountAmount = Math.round(subtotal * (advisorDiscountPercent / 100));
+  const finalTotal = Math.max(0, subtotal - discountAmount);
+
+  // =========================================================================
+  // STEP 4: PAYWAY & COUNTER CONFIRMATION + SUCCESS SCREEN
+  // =========================================================================
+  const [isPaywayModalOpen, setIsPaywayModalOpen] = useState(false);
+  const [isPaywayProcessing, setIsPaywayProcessing] = useState(false);
+
   const [lastCreatedTicket, setLastCreatedTicket] = useState<{
     code: string;
     customerName: string;
+    customerEmail: string;
     customerPhone: string;
     excursionTitle: string;
     date: string;
     shift: string;
     totalGuests: number;
-    passengersList: string[];
     total: number;
     pickup: string;
-    emittedBy: string;
+    isPaidOnline: boolean;
   } | null>(null);
 
-  // Modal de Pasarela de Pagos Payway (Cobro en Mostrador con Tarjeta)
-  const [isPaywayModalOpen, setIsPaywayModalOpen] = useState(false);
+  const [successCountdown, setSuccessCountdown] = useState<number>(40);
 
   // =========================================================================
-  // DETECCIÓN INTELIGENTE EN VIVO DE LO QUE YA TIENE RESERVADO
-  // Busca en 'bookings' existentes del sistema central por Nombre o Teléfono
+  // STAFF CONSOLE (PIN-PROTECTED)
   // =========================================================================
-  const detectedPastBookings = useMemo(() => {
-    const cleanName = leadPassenger.name.trim().toLowerCase();
-    const cleanPhone = leadPassenger.phone.replace(/[^0-9]/g, '');
+  const [isPinModalOpen, setIsPinModalOpen] = useState(false);
+  const [pinEntry, setPinEntry] = useState('');
+  const [pinError, setPinError] = useState(false);
+  const [isStaffDrawerOpen, setIsStaffDrawerOpen] = useState(false);
+  const [staffTab, setStaffTab] = useState<'config' | 'discount' | 'history'>('config');
+  const [historySearch, setHistorySearch] = useState('');
+  const [configDraft, setConfigDraft] = useState<KioskConfig>(kioskConfig);
+  const [configSavedFlash, setConfigSavedFlash] = useState(false);
 
-    if (cleanName.length < 3 && cleanPhone.length < 6) return [];
+  // Auto-lock Staff Drawer after 60s of inactivity
+  const staffIdleRef = useRef<number | null>(null);
+  const bumpStaffActivity = useCallback(() => {
+    if (!isStaffDrawerOpen) return;
+    if (staffIdleRef.current) window.clearTimeout(staffIdleRef.current);
+    staffIdleRef.current = window.setTimeout(() => {
+      setIsStaffDrawerOpen(false);
+    }, 60000);
+  }, [isStaffDrawerOpen]);
 
-    return bookings.filter(b => {
-      const matchName = cleanName.length >= 3 && b.customerName.toLowerCase().includes(cleanName);
-      const matchPhone = cleanPhone.length >= 6 && b.customerPhone.replace(/[^0-9]/g, '').includes(cleanPhone);
-      return matchName || matchPhone;
-    });
-  }, [leadPassenger.name, leadPassenger.phone, bookings]);
-
-  // Fechas ocupadas por reservas previas del pasajero
-  const bookedDatesOfCustomer = useMemo(() => {
-    return Array.from(new Set(detectedPastBookings.map(b => b.date)));
-  }, [detectedPastBookings]);
-
-  // Conflicto de fecha elegida con lo que ya tiene reservado
-  const conflictingBooking = useMemo(() => {
-    if (!selectedDate) return null;
-    return detectedPastBookings.find(b => b.date === selectedDate);
-  }, [selectedDate, detectedPastBookings]);
-
-  // =========================================================================
-  // CÁLCULO DE PASAJEROS & TARIFA (4 VARIANTES)
-  // =========================================================================
-  // El titular siempre es 1 adulto
-  const totalAdults = 1 + additionalPassengers.filter(p => p.type === 'Adulto').length + extraAdultsCount;
-  const totalChildren = additionalPassengers.filter(p => p.type === 'Menor').length + extraChildrenCount;
-  const totalSeniors = additionalPassengers.filter(p => p.type === 'Jubilado').length;
-  const totalInfants = additionalPassengers.filter(p => p.type === 'Infante').length;
-  const totalGuests = totalAdults + totalChildren + totalSeniors + totalInfants;
-
-  const adultPrice = selectedExcursion?.priceNum || 0;
-  const childPrice = typeof selectedExcursion?.priceChild === 'number' 
-    ? selectedExcursion.priceChild 
-    : Math.round(adultPrice * 0.8);
-  const seniorPrice = typeof selectedExcursion?.priceSenior === 'number'
-    ? selectedExcursion.priceSenior
-    : adultPrice; // Si no tiene tarifa senior configurada, abona tarifa adulto
-  
-  const subtotal = (totalAdults * adultPrice) + 
-                   (totalChildren * childPrice) + 
-                   (totalSeniors * seniorPrice); // Infantes son $0 ARS
-  const discountAmount = Math.round(subtotal * (advisorDiscountPercent / 100));
-  const finalTotal = subtotal - discountAmount;
-
-  // Filtrado de excursiones para el paso 2
-  const filteredExcursions = useMemo(() => {
-    if (categoryFilter === 'TODAS') return excursions;
-    return excursions.filter(ex => 
-      ex.category.toLowerCase().includes(categoryFilter.toLowerCase()) ||
-      ex.title.toLowerCase().includes(categoryFilter.toLowerCase())
-    );
-  }, [excursions, categoryFilter]);
-
-  // =========================================================================
-  // VALIDADOR DE FLUJO PROGRESIVO OBLIGATORIO (CERO ATAJOS)
-  // =========================================================================
-  const canGoToStep = (targetStep: 1 | 2 | 3 | 4) => {
-    if (targetStep <= kioskStep) return true; // Siempre permite volver a pasos anteriores
-    if (targetStep === 2) return Boolean(leadPassenger.name.trim());
-    if (targetStep === 3) return Boolean(leadPassenger.name.trim() && selectedExcursion);
-    if (targetStep === 4) return Boolean(leadPassenger.name.trim() && selectedExcursion && selectedDate);
-    return false;
-  };
-
-  const handleStepClick = (targetStep: 1 | 2 | 3 | 4) => {
-    if (canGoToStep(targetStep)) {
-      setKioskStep(targetStep);
+  useEffect(() => {
+    if (isStaffDrawerOpen) {
+      bumpStaffActivity();
+    } else if (staffIdleRef.current) {
+      window.clearTimeout(staffIdleRef.current);
+      staffIdleRef.current = null;
     }
-  };
-
-  // =========================================================================
-  // CONTROLADORES DE ACOMPAÑANTES (+ AGREGAR PASAJERO)
-  // =========================================================================
-  const handleAddPassenger = () => {
-    const newPassenger: AdditionalPassenger = {
-      id: `pax-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      name: '',
-      type: 'Adulto',
-      dni: ''
+    return () => {
+      if (staffIdleRef.current) window.clearTimeout(staffIdleRef.current);
     };
-    setAdditionalPassengers(prev => [...prev, newPassenger]);
-  };
+  }, [isStaffDrawerOpen, bumpStaffActivity]);
 
-  const handleUpdatePassenger = (id: string, field: keyof AdditionalPassenger, val: string) => {
-    setAdditionalPassengers(prev => prev.map(p => 
-      p.id === id ? { ...p, [field]: val } : p
-    ));
-  };
+  // =========================================================================
+  // FULL PRIVACY RESET TO ATTRACT SCREEN
+  // =========================================================================
+  const [showIdleWarning, setShowIdleWarning] = useState(false);
+  const [idleCountdown, setIdleCountdown] = useState(20);
 
-  const handleRemovePassenger = (id: string) => {
-    setAdditionalPassengers(prev => prev.filter(p => p.id !== id));
+  const resetToAttract = useCallback(() => {
+    setIsPaywayModalOpen(false);
+    setIsPaywayProcessing(false);
+    setShowIdleWarning(false);
+    setIdleCountdown(20);
+    setIsPinModalOpen(false);
+    setPinEntry('');
+    setPinError(false);
+    setIsStaffDrawerOpen(false);
+    setLastCreatedTicket(null);
+    setCapacityConflictMsg(null);
+    setKioskStep(1);
+    setCategoryFilter('TODAS');
+    setSelectedExcursion(null);
+    setSelectedDate(tomorrowStr);
+    setSelectedShiftId('');
+    setAdultsCount(2);
+    setChildrenCount(0);
+    setSeniorsCount(0);
+    setInfantsCount(0);
+    setLeadPassenger({
+      name: '',
+      phone: '',
+      dni: '',
+      email: '',
+      hotel: kioskConfig.locationName
+    });
+    setShowCompanions(false);
+    setAdditionalPassengers([]);
+    setGuestNotes('');
+    setAdvisorDiscountPercent(0);
+    setKioskMode('attract');
+  }, [kioskConfig.locationName, tomorrowStr]);
+
+  // Start flow from Attract Screen (optionally setting language)
+  const startKioskFlow = (lang?: KioskLang) => {
+    if (lang) setKioskLang(lang);
+    setLeadPassenger({
+      name: '',
+      phone: '',
+      dni: '',
+      email: '',
+      hotel: kioskConfig.locationName
+    });
+    setKioskStep(1);
+    setKioskMode('flow');
   };
 
   // =========================================================================
-  // CONFIRMACIÓN DE PEDIDO & REGISTRO CENTRAL
+  // INACTIVITY ENGINE (90s IN FLOW, 60s IN PAYWAY, PAUSED WHILE PROCESSING)
   // =========================================================================
-  const handleConfirmOrder = () => {
-    if (!leadPassenger.name.trim() || !selectedExcursion) return;
+  const lastActivityRef = useRef<number>(Date.now());
 
-    const ticketCode = `GV-${Math.floor(1000 + Math.random() * 9000)}`;
+  const markUserActivity = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    if (showIdleWarning) {
+      setShowIdleWarning(false);
+      setIdleCountdown(20);
+    }
+  }, [showIdleWarning]);
 
-    // Construir lista nominal completa
-    const nominalPassengerList: Array<{ name: string; type: 'Adulto' | 'Menor' | 'Jubilado' | 'Infante'; dni?: string }> = [
-      { name: leadPassenger.name.trim(), type: 'Adulto', dni: leadPassenger.dni.trim() || undefined }
+  useEffect(() => {
+    if (kioskMode !== 'flow') return;
+
+    lastActivityRef.current = Date.now();
+    const events = ['pointerdown', 'touchstart', 'keydown', 'input', 'scroll'];
+    const handler = () => {
+      if (!showIdleWarning) {
+        lastActivityRef.current = Date.now();
+      }
+    };
+    events.forEach((ev) => window.addEventListener(ev, handler, { passive: true }));
+
+    const intervalId = window.setInterval(() => {
+      // Never timeout while Payway is actively charging or while Staff drawer is open
+      if (isPaywayProcessing || isStaffDrawerOpen) {
+        lastActivityRef.current = Date.now();
+        return;
+      }
+      const timeoutMs =
+        (isPaywayModalOpen ? Math.min(60, kioskConfig.inactivitySeconds) : kioskConfig.inactivitySeconds) *
+        1000;
+      const elapsed = Date.now() - lastActivityRef.current;
+
+      if (!showIdleWarning && elapsed >= timeoutMs) {
+        setShowIdleWarning(true);
+        setIdleCountdown(20);
+      }
+    }, 1000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, handler));
+      window.clearInterval(intervalId);
+    };
+  }, [
+    kioskMode,
+    isPaywayModalOpen,
+    isPaywayProcessing,
+    isStaffDrawerOpen,
+    showIdleWarning,
+    kioskConfig.inactivitySeconds
+  ]);
+
+  // Countdown tick inside "¿Seguís ahí?" modal
+  useEffect(() => {
+    if (!showIdleWarning) return;
+    if (isPaywayProcessing) {
+      setShowIdleWarning(false);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setIdleCountdown((prev) => {
+        if (prev <= 1) {
+          resetToAttract();
+          return 20;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [showIdleWarning, isPaywayProcessing, resetToAttract]);
+
+  // Auto-return countdown on Success screen (40s)
+  useEffect(() => {
+    if (kioskMode !== 'success') return;
+    setSuccessCountdown(40);
+    const id = window.setInterval(() => {
+      setSuccessCountdown((prev) => {
+        if (prev <= 1) {
+          resetToAttract();
+          return 40;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [kioskMode, resetToAttract]);
+
+  // =========================================================================
+  // BUILD PASSENGER LIST & BOOKING PAYLOAD
+  // =========================================================================
+  const buildNominalPassengers = () => {
+    const list: Array<{ name: string; type: 'Adulto' | 'Menor' | 'Jubilado' | 'Infante'; dni?: string }> = [
+      {
+        name: leadPassenger.name.trim(),
+        type: 'Adulto',
+        dni: leadPassenger.dni.trim() || undefined
+      }
     ];
-
-    additionalPassengers.forEach(p => {
+    additionalPassengers.forEach((p) => {
       if (p.name.trim()) {
-        nominalPassengerList.push({
+        list.push({
           name: p.name.trim(),
           type: p.type,
           dni: p.dni?.trim() || undefined
         });
       }
     });
+    return list;
+  };
 
-    const fullPassengerNames = nominalPassengerList.map((p, idx) => `${idx + 1}. ${p.name} (${p.type})`).join(', ');
+  const kioskSourceSlug = useMemo(() => {
+    const slug = kioskConfig.locationName
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    return `kiosco-${slug || 'tablet'}`;
+  }, [kioskConfig.locationName]);
 
-    const finalPickup = leadPassenger.hotel.trim() 
-      ? `Hotel: ${leadPassenger.hotel.trim()}` 
-      : pickupOption;
+  const emittedByLabel = advisorDiscountPercent > 0
+    ? `${currentUserName} (${kioskConfig.locationName})`
+    : `Kiosco Tablet · ${kioskConfig.locationName}`;
 
-    const orderNotes = [
-      `Salida: ${selectedShift}`,
-      leadPassenger.dni ? `DNI Titular: ${leadPassenger.dni}` : null,
-      nominalPassengerList.length > 1 ? `Pasajeros: ${fullPassengerNames}` : null,
-      advisorNotes.trim() ? `Observaciones: ${advisorNotes.trim()}` : null,
-      advisorDiscountPercent > 0 ? `Descuento Asesor: ${advisorDiscountPercent}%` : null
-    ].filter(Boolean).join(' | ');
+  const handleConfirmAtCounter = () => {
+    if (!selectedExcursion || !leadPassenger.name.trim() || !isSelectedSlotBookable) return;
+
+    const shiftObj = activeShiftSummary!.shift;
+    const ticketCode = `GV-${Math.floor(1000 + Math.random() * 9000)}`;
+    const nominalList = buildNominalPassengers();
+    const finalPickup = leadPassenger.hotel.trim() || kioskConfig.locationName;
+
+    const notesParts = [
+      `Canal: Kiosco Tablet (${kioskConfig.locationName})`,
+      `Idioma: ${kioskLang.toUpperCase()}`,
+      `Salida: ${shiftObj.time}`,
+      leadPassenger.dni.trim() ? `DNI/Pasaporte: ${leadPassenger.dni.trim()}` : null,
+      guestNotes.trim() ? `Obs: ${guestNotes.trim()}` : null,
+      advisorDiscountPercent > 0 ? `Descuento Staff: ${advisorDiscountPercent}%` : null
+    ]
+      .filter(Boolean)
+      .join(' | ');
 
     onCreateBookingForTraveler({
       customerName: leadPassenger.name.trim(),
-      customerEmail: leadPassenger.email.trim() || `${leadPassenger.name.toLowerCase().replace(/\s+/g, '.')}@mostrador.com`,
+      customerEmail:
+        leadPassenger.email.trim() ||
+        `${leadPassenger.name.toLowerCase().replace(/\s+/g, '.')}@kiosco.grupovision.tur.ar`,
       customerPhone: leadPassenger.phone.trim() || '+54 9 294 400-0000',
       excursionTitle: selectedExcursion.title,
       date: selectedDate,
       guests: totalGuests,
       paxBreakdown: {
-        adults: totalAdults,
-        children: totalChildren,
-        seniors: totalSeniors,
-        infants: totalInfants
+        adults: adultsCount,
+        children: childrenCount,
+        seniors: seniorsCount,
+        infants: infantsCount
       },
       totalPriceUSD: finalTotal,
       pickupLocation: finalPickup,
       status: 'COTIZACION',
       ticketType: 'Reserva',
       priority: 'NORMAL',
-      shiftTime: selectedShift,
-      shiftName: selectedShift.includes('09:') ? 'Turno Mañana' : 'Turno Tarde',
-      source: 'mostrador-san-martin',
-      emittedBy: 'Thomas González (Asesor Mostrador)',
-      assignedGuide: 'Asignación Comercial Mostrador',
+      shiftId: shiftObj.id,
+      shiftTime: shiftObj.time,
+      shiftName: shiftObj.name,
+      source: kioskSourceSlug,
+      emittedBy: emittedByLabel,
+      assignedGuide: 'Pendiente pago en Recepción / Agencia',
       assignedVehicle: 'Minibus Habilitado',
-      operatorNotes: orderNotes,
-      passengerList: nominalPassengerList
+      operatorNotes: notesParts,
+      passengerList: nominalList
     });
 
+    setIsPaywayModalOpen(false);
     setLastCreatedTicket({
       code: ticketCode,
       customerName: leadPassenger.name.trim(),
-      customerPhone: leadPassenger.phone.trim() || '+54 9 294 400-0000',
+      customerEmail: leadPassenger.email.trim(),
+      customerPhone: leadPassenger.phone.trim(),
       excursionTitle: selectedExcursion.title,
       date: selectedDate,
-      shift: selectedShift,
-      totalGuests: totalGuests,
-      passengersList: nominalPassengerList.map(p => `${p.name} (${p.type})`),
+      shift: `${shiftObj.name} (${shiftObj.time})`,
+      totalGuests,
       total: finalTotal,
       pickup: finalPickup,
-      emittedBy: 'Thomas González (Asesor Mostrador)'
+      isPaidOnline: false
     });
+    setKioskMode('success');
   };
 
-  // Reset para el siguiente cliente en mostrador
-  const handleResetKiosk = () => {
-    setLastCreatedTicket(null);
-    setKioskStep(1);
-    setLeadPassenger({ name: '', phone: '', dni: '', email: '', hotel: '' });
-    setAdditionalPassengers([]);
-    setExtraAdultsCount(0);
-    setExtraChildrenCount(0);
-    setAdvisorDiscountPercent(0);
-    setAdvisorNotes('');
-    setSelectedDate(tomorrowStr);
+  // =========================================================================
+  // STEP VALIDATION
+  // =========================================================================
+  const isStep3Valid = Boolean(
+    leadPassenger.name.trim().length >= 2 &&
+      leadPassenger.phone.trim().length >= 6 &&
+      leadPassenger.email.trim().includes('@')
+  );
+
+  const canGoToStep = (target: 1 | 2 | 3 | 4) => {
+    if (target <= kioskStep) return true;
+    if (target === 2) return Boolean(selectedExcursion);
+    if (target === 3) return Boolean(selectedExcursion && isSelectedSlotBookable && totalGuests >= 1);
+    if (target === 4) return Boolean(selectedExcursion && isSelectedSlotBookable && isStep3Valid);
+    return false;
   };
 
-  // WhatsApp preformateado
-  const getWhatsAppMessage = () => {
+  // =========================================================================
+  // STAFF PIN KEYPAD HANDLERS
+  // =========================================================================
+  const handlePinDigit = (digit: string) => {
+    if (pinEntry.length >= 4) return;
+    const next = pinEntry + digit;
+    setPinEntry(next);
+    setPinError(false);
+    if (next.length === 4) {
+      if (next === kioskConfig.staffPin) {
+        setIsPinModalOpen(false);
+        setPinEntry('');
+        setConfigDraft(kioskConfig);
+        setIsStaffDrawerOpen(true);
+      } else {
+        setPinError(true);
+        window.setTimeout(() => setPinEntry(''), 450);
+      }
+    }
+  };
+
+  const handleSaveStaffConfig = () => {
+    const cleanPin = /^\d{4}$/.test(configDraft.staffPin) ? configDraft.staffPin : kioskConfig.staffPin;
+    const cleanLoc = configDraft.locationName.trim() || DEFAULT_KIOSK_CONFIG.locationName;
+    const updated: KioskConfig = {
+      ...configDraft,
+      locationName: cleanLoc,
+      staffPin: cleanPin
+    };
+    setKioskConfig(updated);
+    saveKioskConfig(updated);
+    setConfigSavedFlash(true);
+    window.setTimeout(() => setConfigSavedFlash(false), 2000);
+  };
+
+  // QR WhatsApp URL for tourist's own smartphone
+  const qrWhatsAppUrl = useMemo(() => {
     if (!lastCreatedTicket) return '';
-    const paxListText = lastCreatedTicket.passengersList.length > 1
-      ? `\n👥 *Pasajeros:* \n${lastCreatedTicket.passengersList.map(p => `  • ${p}`).join('\n')}`
-      : `\n👥 *Pasajeros:* ${lastCreatedTicket.totalGuests} persona`;
+    const msg =
+      `¡Hola Grupo Visión! Mi reserva desde el Kiosco (${kioskConfig.locationName}) es #${lastCreatedTicket.code}.\n` +
+      `Excursión: ${lastCreatedTicket.excursionTitle}\n` +
+      `Fecha: ${lastCreatedTicket.date} (${lastCreatedTicket.shift})\n` +
+      `Pasajeros: ${lastCreatedTicket.totalGuests} · Total: $${lastCreatedTicket.total.toLocaleString('es-AR')} ARS`;
+    return `https://wa.me/5492944712818?text=${encodeURIComponent(msg)}`;
+  }, [lastCreatedTicket, kioskConfig.locationName]);
 
-    return encodeURIComponent(
-      `¡Hola ${lastCreatedTicket.customerName}! Te saluda Thomas del equipo de Grupo Visión Bariloche. 🏔️\n\n` +
-      `Ya generé tu pedido de reserva en el sistema central:\n` +
-      `📌 *Ticket:* #${lastCreatedTicket.code}\n` +
-      `🌲 *Excursión:* ${lastCreatedTicket.excursionTitle}\n` +
-      `📅 *Fecha:* ${lastCreatedTicket.date} (${lastCreatedTicket.shift})` +
-      `${paxListText}\n` +
-      `📍 *Punto de Salida:* ${lastCreatedTicket.pickup}\n` +
-      `💰 *Total:* $${lastCreatedTicket.total.toLocaleString('es-AR')} ARS\n\n` +
-      `Cualquier consulta me avisás por acá. ¡Que disfrutes la experiencia!`
-    );
-  };
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return bookings.slice(0, 50);
+    return bookings
+      .filter(
+        (b) =>
+          b.code.toLowerCase().includes(q) ||
+          b.customerName.toLowerCase().includes(q) ||
+          b.excursionTitle.toLowerCase().includes(q) ||
+          b.date.includes(q)
+      )
+      .slice(0, 50);
+  }, [bookings, historySearch]);
+
+  // =========================================================================
+  // RENDER: ATTRACT SCREEN (PANTALLA DE REPOSO FULLSCREEN)
+  // =========================================================================
+  const heroExcursion = displayExcursions[attractIdx] || displayExcursions[0];
 
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 space-y-6">
-      
-      {/* ========================================================================= */}
-      {/* HEADER DE ASESOR & TOGGLES DE VISTA */}
-      {/* ========================================================================= */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-3 py-0.5 rounded-full bg-[#00A896]/20 text-[#00A896] text-xs font-mono font-bold border border-[#00A896]/30 flex items-center gap-1.5">
-              <UserCheck className="w-3.5 h-3.5" /> Rol Asesor Comercial
+    <div className="min-h-screen w-full bg-slate-950 flex flex-col select-none relative overflow-x-hidden">
+      {/* ================================================================= */}
+      {/* MODE 1: ATTRACT SCREEN (IDLE / WELCOME)                           */}
+      {/* ================================================================= */}
+      {kioskMode === 'attract' && (
+        <div
+          onClick={() => startKioskFlow()}
+          className="relative min-h-screen w-full flex flex-col justify-between overflow-hidden cursor-pointer"
+        >
+          {/* Rotating Full-Bleed Background */}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={heroExcursion?.id || 'default-hero'}
+              initial={{ opacity: 0, scale: 1.04 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 1.1 }}
+              className="absolute inset-0 z-0"
+            >
+              <img
+                src={heroExcursion?.image || '/images/hero.webp'}
+                alt={heroExcursion?.title || 'Bariloche'}
+                className="w-full h-full object-cover"
+                onError={(e) => {
+                  (e.target as HTMLImageElement).src = '/images/excursiones/circuito-chico.webp';
+                }}
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/65 to-slate-950/40" />
+            </motion.div>
+          </AnimatePresence>
+
+          {/* Top Kiosk Status Bar on Attract Screen */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 flex items-center justify-between px-5 sm:px-8 py-5"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[#00A896] text-white font-black text-lg flex items-center justify-center shadow-lg shadow-[#00A896]/30">
+                GV
+              </div>
+              <div>
+                <div className="text-white font-black text-base sm:text-lg tracking-tight leading-none">
+                  GRUPO VISIÓN
+                </div>
+                <div className="text-[10px] sm:text-xs font-mono text-slate-300 mt-0.5 flex items-center gap-1.5">
+                  <MapPin className="w-3 h-3 text-[#00A896]" />
+                  <span>{kioskConfig.locationName}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-3">
+              <span
+                className={`px-3 py-1.5 rounded-full text-xs font-mono font-bold flex items-center gap-1.5 backdrop-blur-md border ${
+                  isOnline
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
+                    : 'bg-rose-500/30 text-rose-200 border-rose-400/40 animate-pulse'
+                }`}
+              >
+                {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+                <span>{isOnline ? t.online : t.offline}</span>
+              </span>
+
+              <span className="hidden sm:inline-flex px-3 py-1.5 rounded-full bg-white/10 backdrop-blur-md text-white font-mono text-xs font-bold border border-white/15">
+                {nowClock}
+              </span>
+
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white backdrop-blur-md border border-white/15 cursor-pointer"
+                title="Pantalla Completa"
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPinEntry('');
+                  setPinError(false);
+                  setIsPinModalOpen(true);
+                }}
+                className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white backdrop-blur-md border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5 text-[#00A896]" />
+                <span>{t.staff}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Center Hero Content */}
+          <div className="relative z-10 px-6 sm:px-10 max-w-4xl mx-auto text-center space-y-6 my-auto">
+            {heroExcursion && (
+              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/10 backdrop-blur-md border border-white/20 text-emerald-300 text-xs font-mono font-bold">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{heroExcursion.title}</span>
+                <span className="text-white/60">·</span>
+                <span className="text-white">
+                  {t.attractFrom} ${(heroExcursion.priceNum || 0).toLocaleString('es-AR')} ARS
+                </span>
+              </div>
+            )}
+
+            <h1 className="text-4xl sm:text-6xl font-black text-white tracking-tight leading-[1.08] drop-shadow-xl">
+              {t.attractTitle}
+            </h1>
+            <p className="text-base sm:text-xl text-slate-200 max-w-2xl mx-auto font-medium">
+              {t.attractSubtitle}
+            </p>
+
+            {/* Giant Pulsing Touch CTA */}
+            <div className="pt-4">
+              <motion.button
+                type="button"
+                animate={{ scale: [1, 1.03, 1] }}
+                transition={{ duration: 2.4, repeat: Infinity }}
+                onClick={() => startKioskFlow()}
+                className="px-10 py-5 sm:px-14 sm:py-6 bg-[#00A896] hover:bg-[#02c39a] text-white font-black text-lg sm:text-2xl rounded-3xl shadow-2xl shadow-[#00A896]/40 inline-flex items-center gap-3 cursor-pointer active:scale-95 transition-colors"
+              >
+                <Compass className="w-7 h-7" />
+                <span>{t.attractCta}</span>
+                <ArrowRight className="w-7 h-7" />
+              </motion.button>
+            </div>
+          </div>
+
+          {/* Bottom Language Selector Bar */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 px-6 pb-8 pt-4 flex flex-col items-center gap-3"
+          >
+            <span className="text-xs font-mono uppercase tracking-widest text-slate-300">
+              {t.attractChooseLang}
             </span>
-            <span className="text-xs text-slate-400 font-mono">Mostrador San Martín 398</span>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              {[
+                { code: 'es' as KioskLang, flag: '🇦🇷', label: 'Español' },
+                { code: 'pt' as KioskLang, flag: '🇧🇷', label: 'Português' },
+                { code: 'en' as KioskLang, flag: '🇺🇸', label: 'English' }
+              ].map((l) => (
+                <button
+                  key={l.code}
+                  type="button"
+                  onClick={() => startKioskFlow(l.code)}
+                  className={`px-6 py-3.5 rounded-2xl font-bold text-sm sm:text-base flex items-center gap-2.5 backdrop-blur-md border transition-all cursor-pointer active:scale-95 ${
+                    kioskLang === l.code
+                      ? 'bg-white text-slate-900 border-white shadow-xl'
+                      : 'bg-white/10 hover:bg-white/20 text-white border-white/25'
+                  }`}
+                >
+                  <span className="text-xl">{l.flag}</span>
+                  <span>{l.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-2">
-            Kiosco Táctil de Pedidos
-          </h1>
-          <p className="text-slate-400 text-xs sm:text-sm max-w-xl mt-1">
-            Cargá reservas directas ingresando al pasajero al instante y armando su pedido paso a paso.
-          </p>
         </div>
+      )}
 
-        {/* View toggles */}
-        <div className="flex items-center gap-2 bg-slate-950/80 p-1.5 rounded-2xl border border-slate-800 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('kiosk')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-              activeTab === 'kiosk'
-                ? 'bg-[#00A896] text-white shadow-md shadow-[#00A896]/20'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <ShoppingBag className="w-4 h-4" />
-            <span>Kiosco Rápido (POS)</span>
-          </button>
+      {/* ================================================================= */}
+      {/* MODE 2: ACTIVE 4-STEP SELF-SERVICE FLOW                           */}
+      {/* ================================================================= */}
+      {kioskMode === 'flow' && (
+        <div className="min-h-screen w-full bg-[#F8FAFC] flex flex-col">
+          {/* Sticky Kiosk Top Bar */}
+          <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 px-4 sm:px-6 py-3 shadow-md">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+              {/* Brand & Location */}
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#00A896] text-white font-black text-base flex items-center justify-center">
+                  GV
+                </div>
+                <div>
+                  <div className="font-black text-sm sm:text-base tracking-tight leading-none">
+                    GRUPO VISIÓN
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 flex items-center gap-1 mt-0.5">
+                    <MapPin className="w-3 h-3 text-[#00A896]" />
+                    <span>{kioskConfig.locationName}</span>
+                  </div>
+                </div>
+              </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('history')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-              activeTab === 'history'
-                ? 'bg-[#00A896] text-white shadow-md shadow-[#00A896]/20'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Ticket className="w-4 h-4" />
-            <span>Historial de Tickets ({bookings.length})</span>
-          </button>
-        </div>
-      </div>
+              {/* Right Controls: Online, Lang, Cancel/Home, Staff PIN */}
+              <div className="flex items-center gap-2">
+                <span
+                  className={`hidden md:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-mono font-bold items-center gap-1.5 border ${
+                    isOnline
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/25'
+                      : 'bg-rose-500/25 text-rose-200 border-rose-400/40 animate-pulse'
+                  }`}
+                >
+                  {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+                  <span>{isOnline ? t.online : t.offline}</span>
+                </span>
 
-      {/* ========================================================================= */}
-      {/* VISTA 1: KIOSCO DE PEDIDOS RÁPIDOS (TOUCH POS ESTILO MCDONALD'S) */}
-      {/* ========================================================================= */}
-      {activeTab === 'kiosk' && (
-        <div className="space-y-6">
+                {/* Language Switcher */}
+                <div className="flex items-center bg-slate-800 rounded-xl p-1 border border-slate-700">
+                  {(['es', 'pt', 'en'] as KioskLang[]).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setKioskLang(code)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold uppercase transition-all cursor-pointer ${
+                        kioskLang === code
+                          ? 'bg-[#00A896] text-white shadow-xs'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {code}
+                    </button>
+                  ))}
+                </div>
 
-          {/* STEPPER BAR NAVEGACIÓN SUPERIOR */}
-          <div className="bg-white border border-slate-200/90 rounded-2xl p-2.5 sm:p-3 shadow-xs flex items-center justify-between gap-1 overflow-x-auto scrollbar-none">
-            {[
-              { num: 1, label: '1. Pasajeros', icon: User },
-              { num: 2, label: '2. Excursión', icon: Compass },
-              { num: 3, label: '3. Fecha & Turno', icon: CalendarDays },
-              { num: 4, label: '4. Confirmar Pedido', icon: CheckCircle }
-            ].map((stepItem, idx) => {
-              const isActive = kioskStep === stepItem.num;
-              const isPast = kioskStep > stepItem.num;
-              const isAllowed = canGoToStep(stepItem.num as any);
-              return (
-                <React.Fragment key={stepItem.num}>
-                  <button
-                    type="button"
-                    disabled={!isAllowed}
-                    onClick={() => handleStepClick(stepItem.num as any)}
-                    className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                      isActive
-                        ? 'bg-[#00A896] text-white shadow-sm ring-2 ring-[#00A896]/20 cursor-default'
-                        : isPast
-                        ? 'bg-slate-100 text-slate-800 hover:bg-slate-200 cursor-pointer'
-                        : isAllowed
-                        ? 'text-slate-600 hover:text-slate-900 cursor-pointer bg-slate-50'
-                        : 'text-slate-300 opacity-40 cursor-not-allowed'
-                    }`}
+                {/* Home / Reset Button */}
+                <button
+                  type="button"
+                  onClick={resetToAttract}
+                  className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{t.cancelRestart}</span>
+                </button>
+
+                {/* Discreet Staff PIN button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinEntry('');
+                    setPinError(false);
+                    setIsPinModalOpen(true);
+                  }}
+                  className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
+                  title={t.staff}
+                >
+                  <Lock className="w-4 h-4 text-[#00A896]" />
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* OFFLINE FALLBACK BANNER */}
+          {!isOnline && (
+            <div className="bg-amber-500 text-slate-950 px-4 py-3 text-center">
+              <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-center gap-2 text-xs sm:text-sm font-bold">
+                <WifiOff className="w-5 h-5 shrink-0" />
+                <span>{t.offlineBannerTitle}</span>
+                <span className="font-medium opacity-90 hidden md:inline">· {t.offlineBannerSub}</span>
+              </div>
+            </div>
+          )}
+
+          {/* MAIN WORKSPACE */}
+          <div className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+            {/* 4-Step Touch Progress Bar */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-2.5 shadow-xs flex items-center justify-between gap-1 overflow-x-auto">
+              {[
+                { num: 1 as const, label: t.step1 },
+                { num: 2 as const, label: t.step2 },
+                { num: 3 as const, label: t.step3 },
+                { num: 4 as const, label: t.step4 }
+              ].map((st, idx) => {
+                const isActive = kioskStep === st.num;
+                const isPast = kioskStep > st.num;
+                const allowed = canGoToStep(st.num);
+                return (
+                  <React.Fragment key={st.num}>
+                    <button
+                      type="button"
+                      disabled={!allowed}
+                      onClick={() => allowed && setKioskStep(st.num)}
+                      className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all shrink-0 ${
+                        isActive
+                          ? 'bg-[#00A896] text-white shadow-md shadow-[#00A896]/25'
+                          : isPast
+                          ? 'bg-slate-100 text-slate-800 hover:bg-slate-200 cursor-pointer'
+                          : allowed
+                          ? 'bg-slate-50 text-slate-600 hover:bg-slate-100 cursor-pointer'
+                          : 'text-slate-300 opacity-50 cursor-not-allowed'
+                      }`}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-mono font-bold ${
+                          isActive
+                            ? 'bg-white text-[#00A896]'
+                            : isPast
+                            ? 'bg-[#00A896] text-white'
+                            : 'bg-slate-200 text-slate-500'
+                        }`}
+                      >
+                        {isPast ? '✓' : st.num}
+                      </span>
+                      <span>{st.label}</span>
+                    </button>
+                    {idx < 3 && <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+
+            {/* Staff Discount Active Badge */}
+            {advisorDiscountPercent > 0 && (
+              <div className="bg-emerald-50 border border-emerald-300 rounded-2xl px-4 py-2.5 flex items-center justify-between text-xs font-bold text-emerald-900">
+                <span className="flex items-center gap-2">
+                  <Percent className="w-4 h-4 text-emerald-600" />
+                  Descuento Staff activo en este pedido: {advisorDiscountPercent}% OFF
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAdvisorDiscountPercent(0)}
+                  className="text-emerald-700 underline cursor-pointer"
+                >
+                  Quitar
+                </button>
+              </div>
+            )}
+
+            {/* Capacity Conflict Recovery Banner */}
+            {capacityConflictMsg && kioskStep === 2 && (
+              <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 flex items-start gap-3 text-sm text-amber-950 font-medium">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">{t.capacityConflictBanner}</div>
+                  <div className="text-xs text-amber-800 mt-0.5">{capacityConflictMsg}</div>
+                </div>
+              </div>
+            )}
+
+            {/* GRID: STEP CONTENT (8 cols) + LIVE SUMMARY (4 cols) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-8 space-y-5">
+                {/* --------------------------------------------------------- */}
+                {/* STEP 1: CHOOSE EXCURSION (TOUCH VISUAL GRID)              */}
+                {/* --------------------------------------------------------- */}
+                {kioskStep === 1 && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-7 shadow-xs space-y-5"
                   >
-                    <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-mono font-bold ${
-                      isActive ? 'bg-white text-[#00A896]' : isPast ? 'bg-[#00A896] text-white' : 'bg-slate-200 text-slate-500'
-                    }`}>
-                      {isPast ? '✓' : stepItem.num}
-                    </div>
-                    <span className="hidden sm:inline">{stepItem.label}</span>
-                    <span className="sm:hidden">Paso {stepItem.num}</span>
-                  </button>
-                  {idx < 3 && <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />}
-                </React.Fragment>
-              );
-            })}
-          </div>
-
-          {/* LAYOUT PRINCIPAL: AREA TÁCTIL (IZQUIERDA) + COMANDA DIGITAL (DERECHA) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            
-            {/* WORKSPACE INTERACTIVO (8 COLUMNAS) */}
-            <div className="lg:col-span-8 space-y-6">
-
-              {/* ------------------------------------------------------------------- */}
-              {/* FASE 1: ENTRADA DIRECTA DE PASAJERO Y OPCIÓN "+ AGREGAR PASAJERO" */}
-              {/* ------------------------------------------------------------------- */}
-              {kioskStep === 1 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-7 shadow-xs space-y-6"
-                >
-                  <div className="border-b border-slate-100 pb-4">
-                    <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-                      <User className="w-5 h-5 text-[#00A896]" />
-                      1. Datos del Pasajero Titular
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Ingresá los datos del pasajero en mostrador. No necesitás buscar en listas previas.
-                    </p>
-                  </div>
-
-                  {/* FORMULARIO DIRECTO DEL TITULAR */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                        Nombre Completo del Pasajero Titular *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ej: Mariana López o Carlos Giménez"
-                        value={leadPassenger.name}
-                        onChange={(e) => setLeadPassenger({ ...leadPassenger, name: e.target.value })}
-                        className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00A896] focus:bg-white transition-all"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                        WhatsApp / Teléfono de Contacto *
-                      </label>
-                      <input
-                        type="tel"
-                        required
-                        placeholder="Ej: +54 9 11 4455-6677"
-                        value={leadPassenger.phone}
-                        onChange={(e) => setLeadPassenger({ ...leadPassenger, phone: e.target.value })}
-                        className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00A896] focus:bg-white transition-all"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                        DNI / Pasaporte (Opcional)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Ej: DNI 34.819.002"
-                        value={leadPassenger.dni}
-                        onChange={(e) => setLeadPassenger({ ...leadPassenger, dni: e.target.value })}
-                        className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00A896] focus:bg-white transition-all"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                        Email del Pasajero (Opcional para voucher)
-                      </label>
-                      <input
-                        type="email"
-                        placeholder="mariana@gmail.com"
-                        value={leadPassenger.email}
-                        onChange={(e) => setLeadPassenger({ ...leadPassenger, email: e.target.value })}
-                        className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00A896] focus:bg-white transition-all"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                        Hotel / Alojamiento (Opcional para pick-up)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Ej: Hotel Panamericano / Alma del Lago"
-                        value={leadPassenger.hotel}
-                        onChange={(e) => setLeadPassenger({ ...leadPassenger, hotel: e.target.value })}
-                        className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00A896] focus:bg-white transition-all"
-                      />
-                    </div>
-                  </div>
-
-                  {/* SMART DETECTOR: ANÁLISIS EN TIEMPO REAL DE LO QUE YA TIENE RESERVADO */}
-                  {detectedPastBookings.length > 0 && (
-                    <div className="bg-cyan-50/80 border border-cyan-200 rounded-2xl p-4 space-y-2 animate-in fade-in duration-200">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-cyan-900 flex items-center gap-1.5">
-                          <Sparkles className="w-4 h-4 text-[#00A896]" />
-                          Pasajero Recurrente Detectado en el Sistema Central:
-                        </span>
-                        <span className="text-[11px] font-mono font-bold text-cyan-800">
-                          {detectedPastBookings.length} {detectedPastBookings.length === 1 ? 'actividad previa' : 'actividades previas'}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                        {detectedPastBookings.map((b, bIdx) => (
-                          <div key={bIdx} className="bg-white border border-cyan-200 rounded-xl p-2.5 text-xs shadow-2xs">
-                            <div className="font-bold text-slate-900 truncate">{b.excursionTitle}</div>
-                            <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1 mt-0.5">
-                              <Calendar className="w-3 h-3 text-[#00A896]" />
-                              <span>{b.date} • {b.shiftTime || 'Turno Mañana'}</span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="text-[11px] text-cyan-800 font-medium pt-1">
-                        <strong>Días ya ocupados:</strong> {bookedDatesOfCustomer.join(', ')}. Sugerí fechas libres para este nuevo pedido.
-                      </div>
-                    </div>
-                  )}
-
-                  {/* SECCIÓN DE ACOMPAÑANTES: "+ AGREGAR PASAJERO" */}
-                  <div className="pt-2 border-t border-slate-100 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                          <Users className="w-4 h-4 text-[#00A896]" />
-                          Pasajeros & Acompañantes del Pedido ({totalGuests} pax)
-                        </h3>
-                        <p className="text-[11px] text-slate-400">
-                          El titular ya está incluido. Si viaja con acompañantes, sumalos con el botón a continuación.
-                        </p>
-                      </div>
-
-                      {/* BOTÓN CLAVE: + AGREGAR PASAJERO */}
-                      <button
-                        type="button"
-                        onClick={handleAddPassenger}
-                        className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        <UserPlus className="w-4 h-4 text-[#00A896]" />
-                        <span>+ Agregar Pasajero</span>
-                      </button>
-                    </div>
-
-                    {/* LISTA DE ACOMPAÑANTES AGREGADOS */}
-                    {additionalPassengers.length > 0 && (
-                      <div className="space-y-2.5">
-                        {additionalPassengers.map((pax, idx) => (
-                          <div 
-                            key={pax.id} 
-                            className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 animate-in fade-in duration-150"
-                          >
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="w-6 h-6 rounded-lg bg-[#00A896]/15 text-[#00A896] text-xs font-bold font-mono flex items-center justify-center">
-                                #{idx + 2}
-                              </span>
-                              <span className="text-xs font-bold text-slate-700">Acompañante</span>
-                            </div>
-
-                            <div className="flex-1 grid grid-cols-1 sm:grid-cols-12 gap-2">
-                              <input
-                                type="text"
-                                placeholder="Nombre y Apellido *"
-                                value={pax.name}
-                                onChange={(e) => handleUpdatePassenger(pax.id, 'name', e.target.value)}
-                                className="sm:col-span-6 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#00A896]"
-                              />
-                              
-                              <select
-                                value={pax.type}
-                                onChange={(e) => handleUpdatePassenger(pax.id, 'type', e.target.value as any)}
-                                className="sm:col-span-3 px-2 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#00A896]"
-                              >
-                                <option value="Adulto">Adulto</option>
-                                <option value="Menor">Menor (4-11 años)</option>
-                                <option value="Jubilado">Jubilado / Senior</option>
-                                <option value="Infante">Infante (&lt;4 años - $0)</option>
-                              </select>
-
-                              <input
-                                type="text"
-                                placeholder="DNI (opcional)"
-                                value={pax.dni || ''}
-                                onChange={(e) => handleUpdatePassenger(pax.id, 'dni', e.target.value)}
-                                className="sm:col-span-3 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#00A896]"
-                              />
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => handleRemovePassenger(pax.id)}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors shrink-0 self-end sm:self-center cursor-pointer"
-                              title="Quitar acompañante"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* BOTÓN CONTINUAR AL PASO 2 */}
-                  <div className="flex justify-end pt-4 border-t border-slate-100">
-                    <button
-                      type="button"
-                      disabled={!leadPassenger.name.trim()}
-                      onClick={() => setKioskStep(2)}
-                      className="px-6 py-3 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-bold text-xs rounded-xl shadow-md shadow-[#00A896]/20 flex items-center gap-2 transition-all cursor-pointer"
-                    >
-                      <span>Elegir Excursión</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-
-              {/* ------------------------------------------------------------------- */}
-              {/* FASE 2: CATÁLOGO VISUAL DE EXCURSIONES (TOUCH GRID TIPO MCDONALD'S) */}
-              {/* ------------------------------------------------------------------- */}
-              {kioskStep === 2 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-7 shadow-xs space-y-6"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                    <div>
-                      <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-                        <Compass className="w-5 h-5 text-[#00A896]" />
-                        2. ¿Qué excursión desea sumar al pedido?
+                    <div className="border-b border-slate-100 pb-4">
+                      <h2 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+                        <Compass className="w-6 h-6 text-[#00A896]" />
+                        <span>{t.step1Title}</span>
                       </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Tocá la tarjeta de la excursión para seleccionarla con 1 toque.
-                      </p>
+                      <p className="text-xs sm:text-sm text-slate-500 mt-1">{t.step1Sub}</p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setKioskStep(1)}
-                      className="text-xs font-mono text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" /> Modificar Pasajeros
-                    </button>
-                  </div>
-
-                  {/* PÍLDORAS DE CATEGORÍA TÁCTILES CON ICONOS */}
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-                    {[
-                      { id: 'TODAS', label: 'Todas', icon: Sparkles },
-                      { id: 'Lagos', label: 'Lagos & Barco', icon: Waves },
-                      { id: 'Montaña', label: 'Montaña & Nieve', icon: Mountain },
-                      { id: 'Clásica', label: 'Tradicionales', icon: Sun }
-                    ].map((cat) => {
-                      const Icon = cat.icon;
-                      const isCatActive = categoryFilter === cat.id;
-                      return (
-                        <button
-                          key={cat.id}
-                          type="button"
-                          onClick={() => setCategoryFilter(cat.id)}
-                          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                            isCatActive
-                              ? 'bg-slate-900 text-white shadow-xs'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
-                        >
-                          <Icon className="w-3.5 h-3.5" />
-                          <span>{cat.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* GRID DE EXCURSIONES CON FOTOS DE PORTADA */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {filteredExcursions.map((ex) => {
-                      const isSelected = selectedExcursion?.id === ex.id;
-                      return (
-                        <button
-                          key={ex.id}
-                          type="button"
-                          onClick={() => setSelectedExcursion(ex)}
-                          className={`rounded-2xl border text-left overflow-hidden transition-all flex flex-col justify-between group cursor-pointer relative ${
-                            isSelected
-                              ? 'border-[#00A896] ring-4 ring-[#00A896]/20 bg-[#00A896]/5 shadow-md'
-                              : 'border-slate-200 hover:border-slate-300 hover:shadow-sm bg-white'
-                          }`}
-                        >
-                          {/* Foto de portada */}
-                          <div className="relative h-32 w-full overflow-hidden bg-slate-100">
-                            <img
-                              src={ex.image}
-                              alt={ex.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                              onError={(e) => {
-                                (e.target as HTMLImageElement).src = '/images/excursiones/circuito-chico.webp';
-                              }}
-                            />
-                            <div className="absolute top-2 left-2 bg-slate-950/80 backdrop-blur-xs text-white text-[10px] font-mono px-2 py-0.5 rounded-md">
-                              {ex.duration}
-                            </div>
-                            {isSelected && (
-                              <div className="absolute top-2 right-2 bg-[#00A896] text-white p-1 rounded-full shadow-md">
-                                <Check className="w-3.5 h-3.5" />
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Cuerpo de la tarjeta */}
-                          <div className="p-3.5 flex-1 flex flex-col justify-between space-y-2">
-                            <div>
-                              <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#00A896]">
-                                {ex.category}
-                              </span>
-                              <h3 className="font-bold text-slate-900 text-xs sm:text-sm leading-snug line-clamp-2 mt-0.5">
-                                {ex.title}
-                              </h3>
-                            </div>
-
-                            <div className="pt-2 border-t border-slate-100 flex items-baseline justify-between">
-                              <span className="text-[10px] text-slate-400 font-mono">Tarifa Adulto</span>
-                              <span className="text-sm font-black text-slate-900 font-mono">
-                                ${(ex.priceNum || 0).toLocaleString('es-AR')} ARS
-                              </span>
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* BOTONES DE PASO */}
-                  <div className="flex items-center justify-between pt-4 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => setKioskStep(1)}
-                      className="px-4 py-2.5 text-xs text-slate-600 hover:text-slate-900 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-4 h-4" /> Volver a Pasajeros
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!selectedExcursion}
-                      onClick={() => setKioskStep(3)}
-                      className="px-6 py-3 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-bold text-xs rounded-xl shadow-md shadow-[#00A896]/20 flex items-center gap-2 transition-all cursor-pointer"
-                    >
-                      <span>Configurar Fecha & Turno</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-
-              {/* ------------------------------------------------------------------- */}
-              {/* FASE 3: FECHA, TURNO, DESCUENTO ASESOR & LOGÍSTICA */}
-              {/* ------------------------------------------------------------------- */}
-              {kioskStep === 3 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-7 shadow-xs space-y-6"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                    <div>
-                      <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-                        <CalendarDays className="w-5 h-5 text-[#00A896]" />
-                        3. Fecha, Turno y Descuento del Asesor
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Definí el día de la salida y personalizá los detalles para el operador.
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setKioskStep(2)}
-                      className="text-xs font-mono text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" /> Cambiar Excursión
-                    </button>
-                  </div>
-
-                  {/* ALERTA DE CONFLICTO DE AGENDA SI ELIGE FECHA OCUPADA */}
-                  {conflictingBooking && (
-                    <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2.5 animate-in fade-in duration-200">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <div>
-                        <strong>¡Alerta de Superposición de Fechas!</strong> El pasajero ya tiene contratada la actividad <strong>{conflictingBooking.excursionTitle}</strong> el día <strong>{conflictingBooking.date}</strong> ({conflictingBooking.shiftTime || 'Turno Mañana'}). Se sugiere coordinar en otra fecha.
-                      </div>
-                    </div>
-                  )}
-
-                  {/* SELECTOR DE FECHA CON ATAJOS */}
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                      Fecha de la Excursión
-                    </label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="date"
-                        value={selectedDate}
-                        onChange={(e) => setSelectedDate(e.target.value)}
-                        className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#00A896]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const d = new Date();
-                          setSelectedDate(d.toISOString().split('T')[0]);
-                        }}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                          selectedDate === new Date().toISOString().split('T')[0]
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        Hoy
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedDate(tomorrowStr)}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                          selectedDate === tomorrowStr
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        Mañana
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* SELECTOR DE TURNO (BOTONES GRANDES TÁCTILES) */}
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                      Turno / Horario de Salida
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* Category Filter Pills */}
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
                       {[
-                        { id: '09:00 hs', name: 'Turno Mañana', time: '09:00 a 13:30 hs' },
-                        { id: '14:00 hs', name: 'Turno Tarde', time: '14:00 a 18:30 hs' }
-                      ].map((sh) => {
-                        const isShiftActive = selectedShift === sh.id;
+                        { id: 'TODAS', label: t.catAll, icon: Sparkles },
+                        { id: 'Lagos', label: t.catLakes, icon: Waves },
+                        { id: 'Montaña', label: t.catMountain, icon: Mountain },
+                        { id: 'Clásica', label: t.catClassic, icon: Sun }
+                      ].map((cat) => {
+                        const Icon = cat.icon;
+                        const active = categoryFilter === cat.id;
                         return (
                           <button
-                            key={sh.id}
+                            key={cat.id}
                             type="button"
-                            onClick={() => setSelectedShift(sh.id)}
-                            className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between ${
-                              isShiftActive
-                                ? 'bg-[#00A896]/10 border-[#00A896] ring-2 ring-[#00A896]/20'
-                                : 'bg-slate-50/50 border-slate-200 hover:bg-slate-100/70'
+                            onClick={() => setCategoryFilter(cat.id)}
+                            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2 shrink-0 cursor-pointer transition-all ${
+                              active
+                                ? 'bg-slate-900 text-white shadow-sm'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                             }`}
                           >
-                            <div>
-                              <div className="font-bold text-slate-900 text-xs">{sh.name}</div>
-                              <div className="text-[11px] text-slate-400 font-mono mt-0.5">{sh.time}</div>
-                            </div>
-                            <span className={`w-5 h-5 rounded-full flex items-center justify-center text-xs ${
-                              isShiftActive ? 'bg-[#00A896] text-white' : 'bg-slate-200 text-slate-400'
-                            }`}>
-                              ✓
-                            </span>
+                            <Icon className="w-4 h-4" />
+                            <span>{cat.label}</span>
                           </button>
                         );
                       })}
                     </div>
-                  </div>
 
-                  {/* DESCUENTO DISCRECIONAL DEL ASESOR */}
-                  <div className="p-4 bg-emerald-50/60 border border-emerald-200 rounded-2xl space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
-                        <Percent className="w-4 h-4 text-emerald-600" />
-                        Descuento Comercial de Asesor
+                    {/* Excursions Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {filteredExcursions.map((ex) => {
+                        const isSelected = selectedExcursion?.id === ex.id;
+                        const nextDep = getNextAvailableDeparture(ex, bookings);
+                        return (
+                          <button
+                            key={ex.id}
+                            type="button"
+                            onClick={() => handleSelectExcursion(ex)}
+                            className={`rounded-3xl border-2 text-left overflow-hidden transition-all flex flex-col justify-between group cursor-pointer active:scale-[0.99] ${
+                              isSelected
+                                ? 'border-[#00A896] ring-4 ring-[#00A896]/20 bg-[#00A896]/5 shadow-lg'
+                                : 'border-slate-200 hover:border-slate-300 bg-white shadow-xs'
+                            }`}
+                          >
+                            <div className="relative h-40 w-full overflow-hidden bg-slate-100">
+                              <img
+                                src={ex.image}
+                                alt={ex.title}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                onError={(e) => {
+                                  (e.target as HTMLImageElement).src =
+                                    '/images/excursiones/circuito-chico.webp';
+                                }}
+                              />
+                              <div className="absolute top-2.5 left-2.5 bg-slate-950/80 backdrop-blur-xs text-white text-[11px] font-mono px-2.5 py-1 rounded-lg">
+                                {ex.duration}
+                              </div>
+                              {isSelected && (
+                                <div className="absolute top-2.5 right-2.5 bg-[#00A896] text-white px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 shadow-md">
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{t.selected}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                              <div>
+                                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#00A896]">
+                                  {ex.category}
+                                </span>
+                                <h3 className="font-extrabold text-slate-900 text-base leading-snug line-clamp-2 mt-0.5">
+                                  {ex.title}
+                                </h3>
+                                {nextDep && (
+                                  <div className="mt-1.5 text-[11px] font-mono text-emerald-700 bg-emerald-50 inline-flex items-center gap-1 px-2 py-0.5 rounded-md">
+                                    <Calendar className="w-3 h-3" />
+                                    <span>
+                                      {t.nextDeparture}: {nextDep.formattedDate} ({nextDep.availableSpots})
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="pt-2.5 border-t border-slate-100 flex items-baseline justify-between">
+                                <span className="text-xs text-slate-400 font-mono">{t.adultRate}</span>
+                                <span className="text-lg font-black text-slate-900 font-mono">
+                                  ${(ex.priceNum || 0).toLocaleString('es-AR')}{' '}
+                                  <span className="text-xs font-semibold text-slate-500">ARS</span>
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex justify-end pt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        disabled={!selectedExcursion}
+                        onClick={() => setKioskStep(2)}
+                        className="px-8 py-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-[#00A896]/25 flex items-center gap-2 cursor-pointer active:scale-95"
+                      >
+                        <span>{t.selectExcursion}</span>
+                        <ArrowRight className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* --------------------------------------------------------- */}
+                {/* STEP 2: DATE, LIVE SHIFT CAPACITY & PASSENGERS            */}
+                {/* --------------------------------------------------------- */}
+                {kioskStep === 2 && selectedExcursion && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-7 shadow-xs space-y-6"
+                  >
+                    <div className="border-b border-slate-100 pb-4">
+                      <h2 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+                        <CalendarDays className="w-6 h-6 text-[#00A896]" />
+                        <span>{t.step2Title}</span>
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-500 mt-1">{t.step2Sub}</p>
+                    </div>
+
+                    {/* 14-day Touch Date Selector + Date Input */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                          {t.chooseDate}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-slate-500">{t.moreDates}:</span>
+                          <input
+                            type="date"
+                            min={new Date().toISOString().split('T')[0]}
+                            value={selectedDate}
+                            onChange={(e) => {
+                              setSelectedDate(e.target.value);
+                              setCapacityConflictMsg(null);
+                            }}
+                            className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#00A896]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                        {next14Days.map((d) => {
+                          const cap = getDayLiveCapacity(selectedExcursion, d.dateStr, bookings);
+                          const available =
+                            cap.isOperational &&
+                            !cap.isBlocked &&
+                            !cap.isPast &&
+                            !cap.isAdvanceBlocked &&
+                            !cap.isSoldOut &&
+                            cap.availableSpots > 0;
+                          const isSelected = selectedDate === d.dateStr;
+                          return (
+                            <button
+                              key={d.dateStr}
+                              type="button"
+                              disabled={!available}
+                              onClick={() => {
+                                setSelectedDate(d.dateStr);
+                                setCapacityConflictMsg(null);
+                              }}
+                              className={`p-2.5 rounded-2xl border-2 text-center transition-all flex flex-col items-center justify-center ${
+                                isSelected
+                                  ? 'bg-[#00A896] text-white border-[#00A896] shadow-md'
+                                  : available
+                                  ? 'bg-white border-slate-200 hover:border-[#00A896] text-slate-800 cursor-pointer active:scale-95'
+                                  : 'bg-slate-50 border-slate-100 text-slate-300 cursor-not-allowed'
+                              }`}
+                            >
+                              <span className="text-[10px] uppercase font-bold opacity-80">
+                                {d.dayShort}
+                              </span>
+                              <span className="text-lg font-black leading-tight">{d.dayNum}</span>
+                              <span className="text-[10px] uppercase opacity-75">{d.monthShort}</span>
+                              {available ? (
+                                <span
+                                  className={`mt-1 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full ${
+                                    isSelected
+                                      ? 'bg-white/20 text-white'
+                                      : cap.availableSpots <= 4
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-emerald-100 text-emerald-700'
+                                  }`}
+                                >
+                                  {cap.availableSpots} lug.
+                                </span>
+                              ) : (
+                                <span className="mt-1 text-[9px] font-mono">—</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Live Shift Picker */}
+                    <div className="space-y-2.5">
+                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        {t.chooseShift}
                       </label>
-                      <span className="text-sm font-black text-emerald-700 font-mono">
-                        {advisorDiscountPercent}% OFF
-                      </span>
+
+                      {dayCapacity && (!dayCapacity.isOperational || dayCapacity.isBlocked || dayCapacity.isPast) ? (
+                        <div className="p-4 rounded-2xl bg-slate-100 border border-slate-200 text-slate-600 text-sm font-semibold text-center">
+                          {t.notOperating} ({selectedDate})
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {(dayCapacity?.shiftsSummary || []).map((s) => {
+                            const disabled = s.isSoldOut || s.isAdvanceBlocked;
+                            const isActive = activeShiftSummary?.shift.id === s.shift.id && !disabled;
+                            return (
+                              <button
+                                key={s.shift.id}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => setSelectedShiftId(s.shift.id)}
+                                className={`p-4 rounded-2xl border-2 text-left transition-all flex items-center justify-between ${
+                                  isActive
+                                    ? 'bg-[#00A896]/10 border-[#00A896] ring-2 ring-[#00A896]/20'
+                                    : disabled
+                                    ? 'bg-slate-50 border-slate-200 opacity-50 cursor-not-allowed'
+                                    : 'bg-white border-slate-200 hover:border-slate-300 cursor-pointer'
+                                }`}
+                              >
+                                <div>
+                                  <div className="font-extrabold text-slate-900 text-sm">
+                                    {s.shift.name}
+                                  </div>
+                                  <div className="text-xs font-mono text-slate-500 flex items-center gap-1 mt-0.5">
+                                    <Clock className="w-3.5 h-3.5 text-[#00A896]" />
+                                    <span>{s.shift.time}</span>
+                                  </div>
+                                </div>
+                                <div className="text-right">
+                                  {s.isSoldOut ? (
+                                    <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 text-xs font-bold">
+                                      {t.soldOut}
+                                    </span>
+                                  ) : s.isAdvanceBlocked ? (
+                                    <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                      {t.advanceRequired}
+                                    </span>
+                                  ) : (
+                                    <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-mono font-bold">
+                                      {s.availableSpots} {t.spotsLeft}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2">
-                      {[0, 5, 10, 15, 20].map((pct) => (
+
+                    {/* Large Touch Passenger Counters */}
+                    <div className="space-y-3 pt-2 border-t border-slate-100">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                          <Users className="w-4 h-4 text-[#00A896]" />
+                          <span>{t.passengersTitle}</span>
+                        </label>
+                        {maxSpotsForSlot > 0 && (
+                          <span className="text-xs font-mono text-slate-500">
+                            {totalGuests} / {maxSpotsForSlot} max
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {[
+                          {
+                            label: t.adults,
+                            sub: `${t.adultsSub} · $${adultPrice.toLocaleString('es-AR')}`,
+                            count: adultsCount,
+                            min: 1,
+                            set: setAdultsCount
+                          },
+                          {
+                            label: t.children,
+                            sub: `${t.childrenSub} · $${childPrice.toLocaleString('es-AR')}`,
+                            count: childrenCount,
+                            min: 0,
+                            set: setChildrenCount
+                          },
+                          {
+                            label: t.seniors,
+                            sub: `${t.seniorsSub} · $${seniorPrice.toLocaleString('es-AR')}`,
+                            count: seniorsCount,
+                            min: 0,
+                            set: setSeniorsCount
+                          },
+                          {
+                            label: t.infants,
+                            sub: `${t.infantsSub} · ${t.freeLabel}`,
+                            count: infantsCount,
+                            min: 0,
+                            set: setInfantsCount
+                          }
+                        ].map((row) => {
+                          const canInc = maxSpotsForSlot > 0 && totalGuests < maxSpotsForSlot;
+                          const canDec = row.count > row.min;
+                          return (
+                            <div
+                              key={row.label}
+                              className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-900 text-sm">{row.label}</div>
+                                <div className="text-[11px] font-mono text-slate-500 truncate">
+                                  {row.sub}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={!canDec}
+                                  onClick={() => canDec && row.set(row.count - 1)}
+                                  className="w-11 h-11 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-30 flex items-center justify-center text-slate-800 cursor-pointer active:scale-95"
+                                >
+                                  <Minus className="w-5 h-5" />
+                                </button>
+                                <span className="w-8 text-center font-mono font-black text-lg text-slate-900">
+                                  {row.count}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={!canInc}
+                                  onClick={() => canInc && row.set(row.count + 1)}
+                                  className="w-11 h-11 rounded-xl bg-[#00A896] hover:bg-[#028090] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer active:scale-95"
+                                >
+                                  <Plus className="w-5 h-5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {maxSpotsForSlot > 0 && totalGuests >= maxSpotsForSlot && (
+                        <p className="text-xs text-amber-700 font-semibold">{t.maxCapacityReached}</p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setKioskStep(1)}
+                        className="px-5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm flex items-center gap-2 cursor-pointer"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>{t.back}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!isSelectedSlotBookable || totalGuests < 1}
+                        onClick={() => setKioskStep(3)}
+                        className="px-8 py-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-[#00A896]/25 flex items-center gap-2 cursor-pointer active:scale-95"
+                      >
+                        <span>{t.next}</span>
+                        <ArrowRight className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* --------------------------------------------------------- */}
+                {/* STEP 3: LEAD GUEST DETAILS & OPTIONAL COMPANIONS          */}
+                {/* --------------------------------------------------------- */}
+                {kioskStep === 3 && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-7 shadow-xs space-y-5"
+                  >
+                    <div className="border-b border-slate-100 pb-4">
+                      <h2 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+                        <User className="w-6 h-6 text-[#00A896]" />
+                        <span>{t.step3Title}</span>
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-500 mt-1">{t.step3Sub}</p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                          {t.fullName}
+                        </label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          placeholder={t.fullNamePlaceholder}
+                          value={leadPassenger.name}
+                          onChange={(e) =>
+                            setLeadPassenger((p) => ({ ...p, name: e.target.value }))
+                          }
+                          className="w-full px-4 py-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-base font-bold text-slate-900 focus:outline-none focus:border-[#00A896] focus:bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                          {t.phone}
+                        </label>
+                        <input
+                          type="tel"
+                          inputMode="tel"
+                          autoComplete="off"
+                          placeholder={t.phonePlaceholder}
+                          value={leadPassenger.phone}
+                          onChange={(e) =>
+                            setLeadPassenger((p) => ({ ...p, phone: e.target.value }))
+                          }
+                          className="w-full px-4 py-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-[#00A896] focus:bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                          {t.email}
+                        </label>
+                        <input
+                          type="email"
+                          inputMode="email"
+                          autoComplete="off"
+                          placeholder={t.emailPlaceholder}
+                          value={leadPassenger.email}
+                          onChange={(e) =>
+                            setLeadPassenger((p) => ({ ...p, email: e.target.value }))
+                          }
+                          className="w-full px-4 py-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-[#00A896] focus:bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                          {t.dni}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          placeholder={t.dniPlaceholder}
+                          value={leadPassenger.dni}
+                          onChange={(e) =>
+                            setLeadPassenger((p) => ({ ...p, dni: e.target.value }))
+                          }
+                          className="w-full px-4 py-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-sm font-mono text-slate-900 focus:outline-none focus:border-[#00A896] focus:bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                          {t.pickup}
+                        </label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          placeholder={t.pickupPlaceholder}
+                          value={leadPassenger.hotel}
+                          onChange={(e) =>
+                            setLeadPassenger((p) => ({ ...p, hotel: e.target.value }))
+                          }
+                          className="w-full px-4 py-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-sm font-medium text-slate-900 focus:outline-none focus:border-[#00A896] focus:bg-white"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                          {t.notes}
+                        </label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          placeholder={t.notesPlaceholder}
+                          value={guestNotes}
+                          onChange={(e) => setGuestNotes(e.target.value)}
+                          className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-200 rounded-2xl text-sm text-slate-900 focus:outline-none focus:border-[#00A896] focus:bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Optional Companion Names */}
+                    {totalGuests > 1 && (
+                      <div className="pt-3 border-t border-slate-100 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <button
+                            type="button"
+                            onClick={() => setShowCompanions((v) => !v)}
+                            className="text-xs font-bold text-[#00A896] flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <UserPlus className="w-4 h-4" />
+                            <span>{t.companionsToggle}</span>
+                          </button>
+
+                          {showCompanions && additionalPassengers.length < totalGuests - 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAdditionalPassengers((prev) => [
+                                  ...prev,
+                                  {
+                                    id: `pax-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                    name: '',
+                                    type: 'Adulto',
+                                    dni: ''
+                                  }
+                                ])
+                              }
+                              className="px-3.5 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer"
+                            >
+                              {t.addCompanion}
+                            </button>
+                          )}
+                        </div>
+
+                        {showCompanions && (
+                          <div className="space-y-2">
+                            {additionalPassengers.map((pax, idx) => (
+                              <div
+                                key={pax.id}
+                                className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row gap-2 items-center"
+                              >
+                                <span className="text-xs font-mono font-bold text-[#00A896] px-2">
+                                  #{idx + 2}
+                                </span>
+                                <input
+                                  type="text"
+                                  autoComplete="off"
+                                  placeholder={t.companionNamePlaceholder}
+                                  value={pax.name}
+                                  onChange={(e) =>
+                                    setAdditionalPassengers((prev) =>
+                                      prev.map((x) =>
+                                        x.id === pax.id ? { ...x, name: e.target.value } : x
+                                      )
+                                    )
+                                  }
+                                  className="flex-1 w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm"
+                                />
+                                <select
+                                  value={pax.type}
+                                  onChange={(e) =>
+                                    setAdditionalPassengers((prev) =>
+                                      prev.map((x) =>
+                                        x.id === pax.id
+                                          ? { ...x, type: e.target.value as any }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                  className="px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold"
+                                >
+                                  <option value="Adulto">{t.adults}</option>
+                                  <option value="Menor">{t.children}</option>
+                                  <option value="Jubilado">{t.seniors}</option>
+                                  <option value="Infante">{t.infants}</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAdditionalPassengers((prev) =>
+                                      prev.filter((x) => x.id !== pax.id)
+                                    )
+                                  }
+                                  className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setKioskStep(2)}
+                        className="px-5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm flex items-center gap-2 cursor-pointer"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>{t.back}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!isStep3Valid}
+                        onClick={() => setKioskStep(4)}
+                        className="px-8 py-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-[#00A896]/25 flex items-center gap-2 cursor-pointer active:scale-95"
+                      >
+                        <span>{t.next}</span>
+                        <ArrowRight className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* --------------------------------------------------------- */}
+                {/* STEP 4: REVIEW & PAYMENT                                  */}
+                {/* --------------------------------------------------------- */}
+                {kioskStep === 4 && selectedExcursion && activeShiftSummary && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-7 shadow-xs space-y-6"
+                  >
+                    <div className="border-b border-slate-100 pb-4">
+                      <h2 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+                        <CheckCircle className="w-6 h-6 text-[#00A896]" />
+                        <span>{t.step4Title}</span>
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-500 mt-1">{t.step4Sub}</p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
+                        <span className="text-[10px] font-mono font-bold uppercase text-[#00A896]">
+                          {t.excursionLabel}
+                        </span>
+                        <div className="font-black text-slate-900 text-base">
+                          {selectedExcursion.title}
+                        </div>
+                        <div className="text-xs font-mono text-slate-600">
+                          📅 {selectedDate} · ⏰ {activeShiftSummary.shift.name} ({activeShiftSummary.shift.time})
+                        </div>
+                        <div className="text-xs text-slate-600">
+                          📍 {leadPassenger.hotel.trim() || kioskConfig.locationName}
+                        </div>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
+                        <span className="text-[10px] font-mono font-bold uppercase text-slate-400">
+                          {t.paxLabel} ({totalGuests})
+                        </span>
+                        <div className="font-black text-slate-900 text-base">
+                          {leadPassenger.name}
+                        </div>
+                        <div className="text-xs font-mono text-slate-600">
+                          📞 {leadPassenger.phone}
+                        </div>
+                        <div className="text-xs font-mono text-slate-600 truncate">
+                          ✉️ {leadPassenger.email}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Price Breakdown */}
+                    <div className="bg-slate-900 text-white rounded-3xl p-5 space-y-2.5">
+                      <div className="space-y-1.5 text-sm font-mono text-slate-300">
+                        {adultsCount > 0 && (
+                          <div className="flex justify-between">
+                            <span>
+                              {adultsCount} × {t.adults} (${adultPrice.toLocaleString('es-AR')})
+                            </span>
+                            <span>${(adultsCount * adultPrice).toLocaleString('es-AR')} ARS</span>
+                          </div>
+                        )}
+                        {childrenCount > 0 && (
+                          <div className="flex justify-between">
+                            <span>
+                              {childrenCount} × {t.children} (${childPrice.toLocaleString('es-AR')})
+                            </span>
+                            <span>${(childrenCount * childPrice).toLocaleString('es-AR')} ARS</span>
+                          </div>
+                        )}
+                        {seniorsCount > 0 && (
+                          <div className="flex justify-between">
+                            <span>
+                              {seniorsCount} × {t.seniors} (${seniorPrice.toLocaleString('es-AR')})
+                            </span>
+                            <span>${(seniorsCount * seniorPrice).toLocaleString('es-AR')} ARS</span>
+                          </div>
+                        )}
+                        {infantsCount > 0 && (
+                          <div className="flex justify-between text-slate-400">
+                            <span>
+                              {infantsCount} × {t.infants}
+                            </span>
+                            <span>$0 ARS</span>
+                          </div>
+                        )}
+                        {discountAmount > 0 && (
+                          <div className="flex justify-between text-emerald-400 font-bold pt-1.5 border-t border-slate-800">
+                            <span>
+                              {t.discount} ({advisorDiscountPercent}%)
+                            </span>
+                            <span>-${discountAmount.toLocaleString('es-AR')} ARS</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-800 flex items-baseline justify-between">
+                        <span className="text-sm font-bold">{t.total}</span>
+                        <span className="text-3xl font-black text-[#00A896] font-mono">
+                          ${finalTotal.toLocaleString('es-AR')} ARS
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Payment Actions */}
+                    <div className="space-y-3">
+                      <button
+                        type="button"
+                        disabled={!isOnline}
+                        onClick={() => setIsPaywayModalOpen(true)}
+                        className="w-full py-5 bg-gradient-to-r from-[#00A896] via-[#028090] to-[#02c39a] hover:opacity-95 disabled:opacity-40 text-white font-black text-base rounded-2xl shadow-xl shadow-[#00A896]/30 flex items-center justify-center gap-3 cursor-pointer active:scale-[0.99]"
+                      >
+                        <CreditCard className="w-6 h-6" />
+                        <span>{isOnline ? t.payCardCta : t.payCardOffline}</span>
+                      </button>
+
+                      {kioskConfig.allowPayAtCounter && (
                         <button
-                          key={pct}
                           type="button"
-                          onClick={() => setAdvisorDiscountPercent(pct)}
-                          className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                            advisorDiscountPercent === pct
-                              ? 'bg-emerald-600 text-white shadow-xs'
-                              : 'bg-white text-emerald-800 border border-emerald-200 hover:bg-emerald-100/60'
-                          }`}
+                          disabled={!isOnline}
+                          onClick={handleConfirmAtCounter}
+                          className="w-full py-4 px-5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 font-bold text-sm rounded-2xl border border-slate-200 flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.99]"
                         >
-                          {pct === 0 ? 'Sin desc.' : `${pct}%`}
+                          <span className="flex items-center gap-2">
+                            <Building2 className="w-4 h-4 text-[#00A896]" />
+                            <span>{t.payCounterCta}</span>
+                          </span>
+                          <span className="text-[11px] font-normal text-slate-500">
+                            {t.payCounterSub}
+                          </span>
                         </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* OBSERVACIONES INTERNAS */}
-                  <div className="space-y-1">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                      Observaciones para el Operador / Conductor
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ej: Asiento delantero para adulto mayor, hablar despacio, etc."
-                      value={advisorNotes}
-                      onChange={(e) => setAdvisorNotes(e.target.value)}
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#00A896]"
-                    />
-                  </div>
-
-                  {/* BOTONES DE PASO */}
-                  <div className="flex items-center justify-between pt-4 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => setKioskStep(2)}
-                      className="px-4 py-2.5 text-xs text-slate-600 hover:text-slate-900 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-4 h-4" /> Volver a Excursión
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setKioskStep(4)}
-                      className="px-6 py-3 bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs rounded-xl shadow-md shadow-[#00A896]/20 flex items-center gap-2 transition-all cursor-pointer"
-                    >
-                      <span>Revisar y Confirmar Pedido</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-
-              {/* ------------------------------------------------------------------- */}
-              {/* FASE 4: REVISIÓN FINAL & EMISIÓN CENTRAL DE RESERVA */}
-              {/* ------------------------------------------------------------------- */}
-              {kioskStep === 4 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-7 shadow-xs space-y-6"
-                >
-                  <div className="border-b border-slate-100 pb-4">
-                    <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-                      <CheckCircle className="w-5 h-5 text-[#00A896]" />
-                      4. Revisión Final del Pedido de Excursión
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Verificá los datos antes de emitir la reserva hacia el sistema central.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* Pasajeros detallados */}
-                    <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
-                        Nómina de Pasajeros ({totalGuests} pax)
-                      </span>
-                      <div className="font-bold text-slate-900 text-sm">
-                        1. {leadPassenger.name} (Titular - Adulto)
-                      </div>
-                      {additionalPassengers.map((p, pIdx) => (
-                        <div key={p.id} className="text-xs text-slate-700 font-medium pl-3 border-l-2 border-[#00A896]/40">
-                          {pIdx + 2}. {p.name || 'Acompañante'} ({p.type})
-                        </div>
-                      ))}
-                      <div className="text-[11px] text-slate-500 pt-1 font-mono">
-                        📞 {leadPassenger.phone || 'Sin teléfono'} • {leadPassenger.hotel ? `🏨 ${leadPassenger.hotel}` : '📍 San Martín 398'}
-                      </div>
-                    </div>
-
-                    {/* Excursión y Turno */}
-                    <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#00A896]">
-                        Servicio Contratado
-                      </span>
-                      <div className="font-bold text-slate-900 text-sm">{selectedExcursion?.title}</div>
-                      <div className="text-xs text-slate-600 font-mono">
-                        📅 {selectedDate} • ⏰ {selectedShift}
-                      </div>
-                      {advisorNotes && (
-                        <div className="text-[11px] text-slate-500 italic pt-1">
-                          "{advisorNotes}"
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Resumen económico */}
-                  <div className="bg-slate-900 text-white rounded-2xl p-5 space-y-3 shadow-inner">
-                    <div className="text-xs font-mono text-slate-400 uppercase tracking-wider">
-                      Desglose del Pedido en ARS
-                    </div>
-
-                    <div className="space-y-1.5 text-xs text-slate-300 font-mono">
-                      <div className="flex justify-between">
-                        <span>{totalAdults} Adulto(s) x ${adultPrice.toLocaleString('es-AR')}</span>
-                        <span>${(totalAdults * adultPrice).toLocaleString('es-AR')} ARS</span>
-                      </div>
-                      {totalChildren > 0 && (
-                        <div className="flex justify-between text-slate-400">
-                          <span>{totalChildren} Menor(es) (20% desc.) x ${childPrice.toLocaleString('es-AR')}</span>
-                          <span>${(totalChildren * childPrice).toLocaleString('es-AR')} ARS</span>
-                        </div>
-                      )}
-                      {discountAmount > 0 && (
-                        <div className="flex justify-between text-emerald-400 font-bold pt-1 border-t border-slate-800">
-                          <span>Descuento Asesor ({advisorDiscountPercent}%)</span>
-                          <span>- ${discountAmount.toLocaleString('es-AR')} ARS</span>
-                        </div>
                       )}
                     </div>
 
-                    <div className="pt-3 border-t border-slate-800 flex items-baseline justify-between">
-                      <span className="text-sm font-bold text-white">TOTAL DEL PEDIDO:</span>
-                      <span className="text-2xl font-black text-[#00A896] font-mono">
-                        ${finalTotal.toLocaleString('es-AR')} ARS
-                      </span>
+                    <div className="pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setKioskStep(3)}
+                        className="px-5 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>{t.back}</span>
+                      </button>
                     </div>
-                  </div>
-
-                  {/* Botones de acción */}
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setKioskStep(3)}
-                      className="px-4 py-2.5 text-xs text-slate-600 hover:text-slate-900 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-4 h-4" /> Modificar Datos
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleConfirmOrder}
-                      className="px-8 py-3.5 bg-[#00A896] hover:bg-[#028090] text-white font-black text-sm rounded-xl shadow-lg shadow-[#00A896]/30 flex items-center gap-2 cursor-pointer transition-all active:scale-95"
-                    >
-                      <Check className="w-5 h-5" />
-                      <span>CONFIRMAR & EMITIR RESERVA</span>
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-
-            </div>
-
-            {/* COMANDA DIGITAL EN VIVO LATERAL (RECEIPT POS TIPO MCDONALD'S) */}
-            <div className="lg:col-span-4 bg-white border border-slate-200/90 rounded-3xl p-5 shadow-sm space-y-4 sticky top-6">
-              
-              <div className="border-b-2 border-dashed border-slate-200 pb-3 text-center">
-                <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 font-bold block">
-                  GRUPO VISIÓN TURISMO
-                </span>
-                <h3 className="font-mono font-black text-sm text-slate-900 tracking-tight">
-                  TICKET DE COMANDA RÁPIDA
-                </h3>
-                <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                  Asesor: Thomas González
-                </div>
+                  </motion.div>
+                )}
               </div>
 
-              {/* Líneas de detalle */}
-              <div className="space-y-3 font-mono text-xs text-slate-700">
-                {/* Titular */}
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-slate-400 text-[11px]">TITULAR:</span>
-                  <span className="font-bold text-slate-900 text-right truncate max-w-[160px]">
-                    {leadPassenger.name.trim() || 'A completar...'}
+              {/* RIGHT COLUMN: LIVE ORDER SUMMARY CARD */}
+              <div className="lg:col-span-4 bg-white border border-slate-200 rounded-3xl p-5 shadow-sm space-y-4 lg:sticky lg:top-24">
+                <div className="border-b-2 border-dashed border-slate-200 pb-3 text-center">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 font-bold block">
+                    {t.brandSub}
                   </span>
+                  <h3 className="font-mono font-black text-base text-slate-900 mt-0.5">
+                    {t.summaryTitle}
+                  </h3>
                 </div>
 
-                {/* Excursión */}
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-slate-400 text-[11px]">EXCURSIÓN:</span>
-                  <span className="font-bold text-slate-900 text-right truncate max-w-[160px]">
-                    {selectedExcursion ? selectedExcursion.title : 'Sin elegir'}
-                  </span>
-                </div>
-
-                {/* Miniatura de portada de la excursión */}
                 {selectedExcursion && (
-                  <div className="h-20 w-full rounded-xl overflow-hidden border border-slate-200 relative my-1">
-                    <img 
-                      src={selectedExcursion.image} 
-                      alt="" 
+                  <div className="h-24 w-full rounded-2xl overflow-hidden border border-slate-200 relative">
+                    <img
+                      src={selectedExcursion.image}
+                      alt={selectedExcursion.title}
                       className="w-full h-full object-cover"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = '/images/excursiones/circuito-chico.webp';
+                        (e.target as HTMLImageElement).src =
+                          '/images/excursiones/circuito-chico.webp';
                       }}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent flex items-end p-2">
-                      <span className="text-white text-[10px] font-bold">
-                        {selectedExcursion.duration}
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent flex items-end p-2.5">
+                      <span className="text-white font-bold text-xs line-clamp-1">
+                        {selectedExcursion.title}
                       </span>
                     </div>
                   </div>
                 )}
 
-                {/* Fecha y Turno */}
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-slate-400 text-[11px]">FECHA / TURNO:</span>
-                  <span className="font-bold text-slate-900 text-right">
-                    {selectedDate} ({selectedShift})
-                  </span>
-                </div>
-
-                {/* Cantidad de Pasajeros */}
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-slate-400 text-[11px]">PASAJEROS:</span>
-                  <span className="font-bold text-slate-900 text-right">
-                    {totalGuests} pax ({totalAdults} Ad.{totalChildren > 0 ? ` + ${totalChildren} Men.` : ''}{totalSeniors > 0 ? ` + ${totalSeniors} Jub.` : ''}{totalInfants > 0 ? ` + ${totalInfants} Inf.` : ''})
-                  </span>
-                </div>
-
-                {/* Nómina rápida si hay acompañantes */}
-                {additionalPassengers.length > 0 && (
-                  <div className="p-2 rounded-xl bg-slate-50 border border-slate-100 text-[10px] text-slate-600 space-y-0.5">
-                    <div className="font-bold text-slate-800">Acompañantes:</div>
-                    {additionalPassengers.map((p, idx) => (
-                      <div key={p.id} className="truncate">• {p.name || `Acompañante ${idx + 2}`} ({p.type})</div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Punto de salida */}
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-slate-400 text-[11px]">SALIDA:</span>
-                  <span className="font-medium text-slate-700 text-right truncate max-w-[150px]">
-                    {leadPassenger.hotel.trim() ? `Hotel: ${leadPassenger.hotel}` : pickupOption}
-                  </span>
-                </div>
-
-                {/* Desglose de precios */}
-                <div className="border-t border-dashed border-slate-200 pt-3 space-y-1">
-                  <div className="flex justify-between text-slate-500 text-[11px]">
-                    <span>Subtotal:</span>
-                    <span>${subtotal.toLocaleString('es-AR')} ARS</span>
-                  </div>
-                  {discountAmount > 0 && (
-                    <div className="flex justify-between text-emerald-600 font-bold text-[11px]">
-                      <span>Descuento Asesor ({advisorDiscountPercent}%):</span>
-                      <span>-${discountAmount.toLocaleString('es-AR')} ARS</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between text-sm font-black text-slate-900 pt-1 border-t border-slate-200">
-                    <span>TOTAL:</span>
-                    <span className="text-[#00A896]">
-                      ${finalTotal.toLocaleString('es-AR')} ARS
+                <div className="space-y-2.5 font-mono text-xs text-slate-700">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">{t.excursionLabel}:</span>
+                    <span className="font-bold text-slate-900 text-right truncate max-w-[170px]">
+                      {selectedExcursion?.title || '—'}
                     </span>
                   </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">{t.dateShiftLabel}:</span>
+                    <span className="font-bold text-slate-900 text-right">
+                      {selectedDate}
+                      {activeShiftSummary ? ` · ${activeShiftSummary.shift.time}` : ''}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">{t.paxLabel}:</span>
+                    <span className="font-bold text-slate-900 text-right">
+                      {totalGuests} pax
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">{t.pickupLabel}:</span>
+                    <span className="font-medium text-slate-700 text-right truncate max-w-[160px]">
+                      {leadPassenger.hotel.trim() || kioskConfig.locationName}
+                    </span>
+                  </div>
+
+                  <div className="border-t border-dashed border-slate-200 pt-3 space-y-1">
+                    <div className="flex justify-between text-slate-500">
+                      <span>{t.subtotal}:</span>
+                      <span>${subtotal.toLocaleString('es-AR')} ARS</span>
+                    </div>
+                    {discountAmount > 0 && (
+                      <div className="flex justify-between text-emerald-600 font-bold">
+                        <span>{t.discount}:</span>
+                        <span>-${discountAmount.toLocaleString('es-AR')} ARS</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-base font-black text-slate-900 pt-1.5 border-t border-slate-200">
+                      <span>{t.total}:</span>
+                      <span className="text-[#00A896]">
+                        ${finalTotal.toLocaleString('es-AR')}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
-
-              {/* Botón de avance progresivo por fases (Sin atajos para emitir directo) */}
-              <div className="pt-2">
-                {kioskStep === 1 && (
-                  <div className="space-y-1.5">
-                    <button
-                      type="button"
-                      disabled={!leadPassenger.name.trim()}
-                      onClick={() => setKioskStep(2)}
-                      className="w-full py-3 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-bold text-xs rounded-xl shadow-md shadow-[#00A896]/20 transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
-                    >
-                      <span>Siguiente: Elegir Excursión</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                    <div className="text-[10px] text-center font-mono text-slate-400">
-                      Paso 1 de 4 • Completá el nombre del titular
-                    </div>
-                  </div>
-                )}
-
-                {kioskStep === 2 && (
-                  <div className="space-y-1.5">
-                    <button
-                      type="button"
-                      disabled={!selectedExcursion}
-                      onClick={() => setKioskStep(3)}
-                      className="w-full py-3 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-bold text-xs rounded-xl shadow-md shadow-[#00A896]/20 transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
-                    >
-                      <span>Siguiente: Fecha & Turno</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                    <div className="text-[10px] text-center font-mono text-slate-400">
-                      Paso 2 de 4 • Seleccioná la excursión
-                    </div>
-                  </div>
-                )}
-
-                {kioskStep === 3 && (
-                  <div className="space-y-1.5">
-                    <button
-                      type="button"
-                      disabled={!selectedDate}
-                      onClick={() => setKioskStep(4)}
-                      className="w-full py-3 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-bold text-xs rounded-xl shadow-md shadow-[#00A896]/20 transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
-                    >
-                      <span>Siguiente: Revisar Pedido</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                    <div className="text-[10px] text-center font-mono text-slate-400">
-                      Paso 3 de 4 • Verificá fecha y turno
-                    </div>
-                  </div>
-                )}
-
-                {kioskStep === 4 && (
-                  <div className="space-y-2">
-                    {/* Botón Principal: Cobro con Pasarela Payway (Tarjeta Online) */}
-                    <button
-                      type="button"
-                      disabled={!leadPassenger.name.trim() || !selectedExcursion || !selectedDate}
-                      onClick={() => setIsPaywayModalOpen(true)}
-                      className="w-full py-3.5 bg-gradient-to-r from-[#00A896] via-[#028090] to-[#02c39a] hover:opacity-95 disabled:opacity-40 text-white font-black text-xs rounded-xl shadow-lg shadow-[#00A896]/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
-                    >
-                      <CreditCard className="w-4 h-4" />
-                      <span>COBRAR CON TARJETA (PAYWAY ONLINE)</span>
-                    </button>
-
-                    {/* Botón Secundario: Confirmar Reserva Manual en Mostrador (Efectivo / Caja) */}
-                    <button
-                      type="button"
-                      disabled={!leadPassenger.name.trim() || !selectedExcursion || !selectedDate}
-                      onClick={handleConfirmOrder}
-                      className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-40 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
-                    >
-                      <Check className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Confirmar en Caja (Efectivo / Mostrador)</span>
-                    </button>
-
-                    <div className="text-[10px] text-center font-mono text-emerald-600 font-bold">
-                      Paso 4 de 4 • Seleccioná Payway Online para cobro con tarjeta o Confirmá en caja
-                    </div>
-                  </div>
-                )}
-              </div>
             </div>
-
           </div>
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* VISTA 2: HISTORIAL DE TICKETS EMITIDOS */}
-      {/* ========================================================================= */}
-      {activeTab === 'history' && (
-        <div className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div>
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Ticket className="w-4 h-4 text-[#00A896]" />
-                Tickets Emitidos en el Sistema Central
-              </h3>
-              <p className="text-xs text-slate-500">
-                Historial de reservas registradas en el sistema receptivo.
+      {/* ================================================================= */}
+      {/* MODE 3: POST-BOOKING SUCCESS SCREEN WITH QR + 40s AUTO-RESET      */}
+      {/* ================================================================= */}
+      {kioskMode === 'success' && lastCreatedTicket && (
+        <div className="min-h-screen w-full bg-slate-950 text-white flex items-center justify-center p-4 sm:p-8">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="bg-white text-slate-900 rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-2xl space-y-6"
+          >
+            <div className="text-center space-y-2">
+              <div className="w-16 h-16 rounded-3xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                <Check className="w-9 h-9" />
+              </div>
+              <div
+                className={`inline-block px-3 py-1 rounded-full text-[11px] font-mono font-bold ${
+                  lastCreatedTicket.isPaidOnline
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {lastCreatedTicket.isPaidOnline ? t.successPaidBadge : t.successCounterBadge}
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black text-slate-900">
+                {t.successTitle}
+              </h2>
+              <div className="text-3xl sm:text-4xl font-mono font-black text-[#00A896] tracking-wider">
+                #{lastCreatedTicket.code}
+              </div>
+              <p className="text-xs sm:text-sm text-slate-500 max-w-lg mx-auto">
+                {lastCreatedTicket.isPaidOnline
+                  ? `${t.successEmailNotice} (${lastCreatedTicket.customerEmail})`
+                  : t.successCounterNotice}
               </p>
             </div>
-          </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider font-mono">
-                  <th className="py-3 px-4">Código</th>
-                  <th className="py-3 px-4">Pasajero Titular</th>
-                  <th className="py-3 px-4">Excursión</th>
-                  <th className="py-3 px-4">Fecha & Turno</th>
-                  <th className="py-3 px-4">Pax</th>
-                  <th className="py-3 px-4">Total ARS</th>
-                  <th className="py-3 px-4">Estado</th>
-                  <th className="py-3 px-4 text-right">Ver</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {bookings.map((b) => (
-                  <tr key={b.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                      {b.code}
-                    </td>
-                    <td className="py-3 px-4 font-bold text-slate-800">
-                      {b.customerName}
-                    </td>
-                    <td className="py-3 px-4 text-slate-700">
-                      {b.excursionTitle}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-500">
-                      {b.date} • {b.shiftTime || 'Mañana'}
-                    </td>
-                    <td className="py-3 px-4 font-mono">
-                      {b.guests} pax
-                    </td>
-                    <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                      ${(b.totalPriceUSD || 0).toLocaleString('es-AR')}
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                        b.status === 'CONFIRMADA' ? 'bg-emerald-100 text-emerald-800' :
-                        b.status === 'COTIZACION' ? 'bg-amber-100 text-amber-800' :
-                        'bg-slate-100 text-slate-700'
-                      }`}>
-                        {b.status}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        onClick={() => onOpenTicketDetails(b)}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
-                      >
-                        Detalles
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* MODAL: SUCCESS TICKET CONFIRMATION (CONFIRMACIÓN POST-PEDIDO) */}
-      {/* ========================================================================= */}
-      <AnimatePresence>
-        {lastCreatedTicket && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 space-y-6 shadow-2xl border border-slate-100 text-slate-800"
-            >
-              <div className="text-center space-y-2">
-                <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-inner">
-                  <Check className="w-8 h-8" />
-                </div>
-                <span className="text-xs font-mono font-bold uppercase tracking-widest text-emerald-600">
-                  ¡Pedido Emitido con Éxito al Sistema Central!
-                </span>
-                <h3 className="text-2xl font-black text-slate-900 tracking-tight">
-                  Ticket #{lastCreatedTicket.code}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  La reserva se registró en el calendario y tablero operativo del Administrador.
-                </p>
-              </div>
-
-              {/* Resumen del ticket */}
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl font-mono text-xs space-y-2 text-slate-700">
-                <div className="flex justify-between items-center pb-2 border-b border-slate-200">
-                  <span className="text-slate-400">EMITIDO POR:</span>
-                  <span className="font-bold text-[#00A896] bg-[#00A896]/10 px-2.5 py-0.5 rounded-md">
-                    {lastCreatedTicket.emittedBy}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+              {/* Ticket Summary */}
+              <div className="md:col-span-7 p-4 bg-slate-50 border border-slate-200 rounded-2xl font-mono text-xs space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">{t.excursionLabel}:</span>
+                  <span className="font-bold text-slate-900 text-right">
+                    {lastCreatedTicket.excursionTitle}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-400">TITULAR:</span>
-                  <span className="font-bold text-slate-900">{lastCreatedTicket.customerName}</span>
+                  <span className="text-slate-400">{t.dateShiftLabel}:</span>
+                  <span className="font-bold text-slate-900 text-right">
+                    {lastCreatedTicket.date} · {lastCreatedTicket.shift}
+                  </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-400">EXCURSIÓN:</span>
-                  <span className="font-bold text-slate-900">{lastCreatedTicket.excursionTitle}</span>
+                  <span className="text-slate-400">{t.paxLabel}:</span>
+                  <span className="font-bold text-slate-900">
+                    {lastCreatedTicket.totalGuests} pax · {lastCreatedTicket.customerName}
+                  </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-400">FECHA / TURNO:</span>
-                  <span>{lastCreatedTicket.date} ({lastCreatedTicket.shift})</span>
+                  <span className="text-slate-400">{t.pickupLabel}:</span>
+                  <span className="font-bold text-slate-900 text-right">
+                    {lastCreatedTicket.pickup}
+                  </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">PASAJEROS:</span>
-                  <span>{lastCreatedTicket.totalGuests} personas</span>
-                </div>
-                {lastCreatedTicket.passengersList.length > 1 && (
-                  <div className="pt-1 text-[11px] text-slate-600">
-                    <span className="text-slate-400 block mb-0.5">ACOMPAÑANTES:</span>
-                    {lastCreatedTicket.passengersList.slice(1).map((p, idx) => (
-                      <div key={idx} className="pl-2">• {p}</div>
-                    ))}
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span className="text-slate-400">SALIDA:</span>
-                  <span className="truncate max-w-[200px]">{lastCreatedTicket.pickup}</span>
-                </div>
-                <div className="flex justify-between pt-2 border-t border-slate-200 text-sm font-black text-slate-900">
-                  <span>TOTAL ESTIMADO:</span>
+                <div className="flex justify-between pt-2 border-t border-slate-200 text-sm font-black">
+                  <span>{t.total}:</span>
                   <span className="text-[#00A896]">
                     ${lastCreatedTicket.total.toLocaleString('es-AR')} ARS
                   </span>
                 </div>
               </div>
 
-              {/* Botones de acción */}
-              <div className="space-y-2">
-                <a
-                  href={`https://wa.me/${lastCreatedTicket.customerPhone.replace(/[^0-9]/g, '')}?text=${getWhatsAppMessage()}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-3 px-4 bg-[#25D366] hover:bg-[#20bd5a] text-black font-extrabold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Phone className="w-4 h-4 fill-current" />
-                  <span>Enviar Confirmación Completa por WhatsApp</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+              {/* Scannable QR for Tourist's Smartphone */}
+              <div className="md:col-span-5 p-4 bg-slate-900 text-white rounded-2xl text-center space-y-2.5 flex flex-col items-center">
+                <div className="bg-white p-2.5 rounded-xl">
+                  {isOnline ? (
+                    <img
+                      src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(qrWhatsAppUrl)}`}
+                      alt="QR Comprobante"
+                      className="w-36 h-36"
+                    />
+                  ) : (
+                    <div className="w-36 h-36 flex flex-col items-center justify-center text-slate-900 font-mono">
+                      <QrCode className="w-10 h-10 mb-1" />
+                      <span className="text-xs font-black">#{lastCreatedTicket.code}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="text-xs font-bold">{t.qrTitle}</div>
+                <div className="text-[11px] text-slate-300 leading-snug">{t.qrSub}</div>
+              </div>
+            </div>
 
+            {/* Auto-reset Progress Bar + Controls */}
+            <div className="space-y-3 pt-2">
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#00A896] transition-all duration-1000"
+                  style={{ width: `${Math.min(100, (successCountdown / 40) * 100)}%` }}
+                />
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+                <span className="text-xs font-mono text-slate-500">
+                  {t.returningHomeIn}{' '}
+                  <strong className="text-slate-900">{successCountdown}s</strong>
+                </span>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setSuccessCountdown((prev) => prev + 30)}
+                    className="flex-1 sm:flex-none px-4 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+                  >
+                    {t.needMoreTime}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetToAttract}
+                    className="flex-1 sm:flex-none px-7 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-sm cursor-pointer"
+                  >
+                    {t.doneNewCustomer}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* PAYWAY PAYMENT MODAL (KIOSK-HARDENED)                             */}
+      {/* ================================================================= */}
+      {selectedExcursion && activeShiftSummary && (
+        <PaywayPaymentModal
+          isOpen={isPaywayModalOpen}
+          onClose={() => setIsPaywayModalOpen(false)}
+          amountARS={finalTotal}
+          emittedBy={emittedByLabel}
+          kioskMode
+          onProcessingChange={setIsPaywayProcessing}
+          onFallbackToCounter={kioskConfig.allowPayAtCounter ? handleConfirmAtCounter : undefined}
+          onCapacityConflict={(msg) => {
+            setIsPaywayModalOpen(false);
+            setCapacityConflictMsg(msg);
+            onRefreshCatalog?.();
+            setKioskStep(2);
+          }}
+          bookingData={{
+            excursionId: selectedExcursion.id,
+            excursionTitle: selectedExcursion.title,
+            date: selectedDate,
+            shiftId: activeShiftSummary.shift.id,
+            shiftTime: activeShiftSummary.shift.time,
+            shiftName: activeShiftSummary.shift.name,
+            guests: totalGuests,
+            paxBreakdown: {
+              adults: adultsCount,
+              children: childrenCount,
+              seniors: seniorsCount,
+              infants: infantsCount
+            },
+            passengerList: buildNominalPassengers(),
+            customerName: leadPassenger.name.trim(),
+            customerEmail: leadPassenger.email.trim(),
+            customerPhone: leadPassenger.phone.trim(),
+            pickupLocation: leadPassenger.hotel.trim() || kioskConfig.locationName,
+            notes: [
+              `Canal: Kiosco Tablet (${kioskConfig.locationName})`,
+              `Idioma: ${kioskLang.toUpperCase()}`,
+              guestNotes.trim() ? `Obs: ${guestNotes.trim()}` : null,
+              advisorDiscountPercent > 0 ? `Descuento Staff: ${advisorDiscountPercent}%` : null
+            ]
+              .filter(Boolean)
+              .join(' | '),
+            totalPriceUSD: finalTotal
+          }}
+          onSuccess={(confirmedBooking) => {
+            onPaywayBookingConfirmed?.(confirmedBooking);
+            setIsPaywayModalOpen(false);
+            setLastCreatedTicket({
+              code: confirmedBooking.code,
+              customerName: confirmedBooking.customerName,
+              customerEmail: confirmedBooking.customerEmail,
+              customerPhone: confirmedBooking.customerPhone,
+              excursionTitle: confirmedBooking.excursionTitle,
+              date: confirmedBooking.date,
+              shift: confirmedBooking.shiftTime || activeShiftSummary.shift.time,
+              totalGuests: confirmedBooking.guests,
+              total: confirmedBooking.totalPriceUSD,
+              pickup: confirmedBooking.pickupLocation,
+              isPaidOnline: true
+            });
+            setKioskMode('success');
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* INACTIVITY WARNING MODAL ("¿SEGUÍS AHÍ?" - 20s COUNTDOWN)         */}
+      {/* ================================================================= */}
+      <AnimatePresence>
+        {showIdleWarning && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.94 }}
+              className="bg-white rounded-3xl max-w-md w-full p-7 text-center shadow-2xl space-y-5"
+            >
+              <div className="w-20 h-20 rounded-full bg-amber-100 text-amber-700 font-mono font-black text-3xl flex items-center justify-center mx-auto border-4 border-amber-300">
+                {idleCountdown}
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-2xl font-black text-slate-900">{t.idleTitle}</h3>
+                <p className="text-sm text-slate-500">{t.idleSubtitle}</p>
+              </div>
+              <div className="flex flex-col gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={handleResetKiosk}
-                  className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  onClick={markUserActivity}
+                  className="w-full py-4 bg-[#00A896] hover:bg-[#028090] text-white font-black text-base rounded-2xl shadow-lg cursor-pointer"
                 >
-                  <Plus className="w-4 h-4 text-[#00A896]" />
-                  <span>Tomar Nuevo Pedido en Mostrador</span>
+                  {t.idleContinue}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetToAttract}
+                  className="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-2xl cursor-pointer"
+                >
+                  {t.idleRestart}
                 </button>
               </div>
             </motion.div>
@@ -1471,69 +2245,372 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
         )}
       </AnimatePresence>
 
-      {/* ========================================================================= */}
-      {/* PASARELA DE PAGOS DIRECTA CON PAYWAY (COBRO EN MOSTRADOR CON TARJETA) */}
-      {/* ========================================================================= */}
-      {selectedExcursion && (
-        <PaywayPaymentModal
-          isOpen={isPaywayModalOpen}
-          onClose={() => setIsPaywayModalOpen(false)}
-          amountARS={finalTotal}
-          emittedBy="Thomas González (Asesor Mostrador)"
-          bookingData={{
-            excursionId: selectedExcursion.id,
-            excursionTitle: selectedExcursion.title,
-            date: selectedDate,
-            shiftTime: selectedShift,
-            shiftName: selectedShift.includes('09:') ? 'Turno Mañana' : 'Turno Tarde',
-            guests: totalGuests,
-            paxBreakdown: {
-              adults: totalAdults,
-              children: totalChildren,
-              seniors: totalSeniors,
-              infants: totalInfants
-            },
-            passengerList: [
-              { name: leadPassenger.name.trim(), type: 'Adulto', dni: leadPassenger.dni.trim() || undefined },
-              ...additionalPassengers.filter(p => p.name.trim()).map(p => ({
-                name: p.name.trim(),
-                type: p.type,
-                dni: p.dni?.trim() || undefined
-              }))
-            ],
-            customerName: leadPassenger.name.trim(),
-            customerEmail: leadPassenger.email.trim() || `${leadPassenger.name.toLowerCase().replace(/\s+/g, '.')}@mostrador.com`,
-            customerPhone: leadPassenger.phone.trim() || '+54 9 294 400-0000',
-            pickupLocation: leadPassenger.hotel.trim() ? `Hotel: ${leadPassenger.hotel.trim()}` : pickupOption,
-            notes: [
-              advisorNotes.trim() ? `Observaciones: ${advisorNotes.trim()}` : null,
-              advisorDiscountPercent > 0 ? `Descuento Asesor: ${advisorDiscountPercent}%` : null
-            ].filter(Boolean).join(' | '),
-            totalPriceUSD: finalTotal
-          }}
-          onSuccess={(confirmedBooking) => {
-            // El backend /api/payway/process-payment ya persistió el ticket atómicamente en data/bookings.json.
-            // Sincronizamos el mismo registro en App.tsx sin volver a crear un booking duplicado.
-            onPaywayBookingConfirmed?.(confirmedBooking);
+      {/* ================================================================= */}
+      {/* STAFF PIN KEYPAD MODAL                                            */}
+      {/* ================================================================= */}
+      <AnimatePresence>
+        {isPinModalOpen && (
+          <div
+            onClick={() => setIsPinModalOpen(false)}
+            className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+          >
+            <motion.div
+              onClick={(e) => e.stopPropagation()}
+              initial={{ opacity: 0, scale: 0.94 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.94 }}
+              className="bg-white rounded-3xl max-w-xs w-full p-6 shadow-2xl space-y-5 text-center"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-mono font-bold uppercase text-slate-400 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[#00A896]" />
+                  Acceso Staff / Asesor
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsPinModalOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-            setLastCreatedTicket({
-              code: confirmedBooking.code,
-              customerName: confirmedBooking.customerName,
-              customerPhone: confirmedBooking.customerPhone,
-              excursionTitle: confirmedBooking.excursionTitle,
-              date: confirmedBooking.date,
-              shift: confirmedBooking.shiftTime || '09:00 hs',
-              totalGuests: confirmedBooking.guests,
-              passengersList: confirmedBooking.passengerList?.map(p => `${p.name} (${p.type})`) || [`${confirmedBooking.customerName} (Titular)`],
-              total: confirmedBooking.totalPriceUSD,
-              pickup: confirmedBooking.pickupLocation,
-              emittedBy: confirmedBooking.emittedBy || 'Thomas González (Asesor Mostrador - Payway)'
-            });
-            setIsPaywayModalOpen(false);
-          }}
-        />
-      )}
+              {/* 4 PIN dots */}
+              <div className="flex items-center justify-center gap-3 py-2">
+                {[0, 1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className={`w-4 h-4 rounded-full transition-all ${
+                      pinError
+                        ? 'bg-rose-500 scale-110'
+                        : i < pinEntry.length
+                        ? 'bg-[#00A896] scale-110'
+                        : 'bg-slate-200'
+                    }`}
+                  />
+                ))}
+              </div>
+              {pinError && (
+                <div className="text-xs font-bold text-rose-600 -mt-2">PIN incorrecto</div>
+              )}
 
+              {/* Tactile 0-9 Keypad */}
+              <div className="grid grid-cols-3 gap-2.5">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => handlePinDigit(d)}
+                    className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
+                  >
+                    {d}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setPinEntry('')}
+                  className="h-14 rounded-2xl bg-slate-50 hover:bg-slate-100 text-slate-500 font-bold text-xs cursor-pointer"
+                >
+                  Limpiar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePinDigit('0')}
+                  className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPinEntry((prev) => prev.slice(0, -1))}
+                  className="h-14 rounded-2xl bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+                >
+                  <Delete className="w-5 h-5" />
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ================================================================= */}
+      {/* PIN-UNLOCKED STAFF CONSOLE MODAL                                  */}
+      {/* ================================================================= */}
+      <AnimatePresence>
+        {isStaffDrawerOpen && (
+          <div
+            onClick={() => setIsStaffDrawerOpen(false)}
+            onPointerDown={bumpStaffActivity}
+            className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+          >
+            <motion.div
+              onClick={(e) => e.stopPropagation()}
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 16 }}
+              className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+            >
+              {/* Staff Header */}
+              <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-[#00A896]/20 text-[#00A896] flex items-center justify-center">
+                    <Unlock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-black text-base">Consola Staff · Modo Kiosco</h3>
+                    <p className="text-[11px] font-mono text-slate-400">
+                      Operador: {currentUserName} · WakeLock: {wakeLockActive ? 'Activo' : 'N/D'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsStaffDrawerOpen(false);
+                        onLogout();
+                      }}
+                      className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Cerrar Sesión</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsStaffDrawerOpen(false)}
+                    className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Staff Tabs */}
+              <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50">
+                {[
+                  { id: 'config' as const, label: 'Punto Kiosco & Config', icon: Settings },
+                  { id: 'discount' as const, label: 'Descuento Asesor', icon: Percent },
+                  { id: 'history' as const, label: `Historial (${bookings.length})`, icon: Ticket }
+                ].map((tb) => {
+                  const Icon = tb.icon;
+                  return (
+                    <button
+                      key={tb.id}
+                      type="button"
+                      onClick={() => setStaffTab(tb.id)}
+                      className={`px-4 py-2.5 rounded-t-xl text-xs font-bold flex items-center gap-1.5 border-b-2 cursor-pointer ${
+                        staffTab === tb.id
+                          ? 'border-[#00A896] text-[#00A896] bg-white'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span>{tb.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Staff Tab Body */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                {staffTab === 'config' && (
+                  <div className="space-y-4 max-w-xl">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                        Nombre del Hotel / Punto donde está la tablet
+                      </label>
+                      <input
+                        type="text"
+                        value={configDraft.locationName}
+                        onChange={(e) =>
+                          setConfigDraft((p) => ({ ...p, locationName: e.target.value }))
+                        }
+                        placeholder="Ej: Hotel Panamericano · Lobby"
+                        className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Se muestra en la cabecera y se pre-carga como punto de pick-up sugerido.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                          Timeout Inactividad (segundos)
+                        </label>
+                        <select
+                          value={configDraft.inactivitySeconds}
+                          onChange={(e) =>
+                            setConfigDraft((p) => ({
+                              ...p,
+                              inactivitySeconds: Number(e.target.value)
+                            }))
+                          }
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900"
+                        >
+                          <option value={60}>60 segundos</option>
+                          <option value={90}>90 segundos (Recomendado)</option>
+                          <option value={120}>120 segundos</option>
+                          <option value={180}>180 segundos</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                          PIN Staff (4 dígitos)
+                        </label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={configDraft.staffPin}
+                          onChange={(e) =>
+                            setConfigDraft((p) => ({
+                              ...p,
+                              staffPin: e.target.value.replace(/\D/g, '').slice(0, 4)
+                            }))
+                          }
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={configDraft.allowPayAtCounter}
+                        onChange={(e) =>
+                          setConfigDraft((p) => ({ ...p, allowPayAtCounter: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-[#00A896]"
+                      />
+                      <span className="text-xs font-bold text-slate-800">
+                        Permitir opción "Reservar y pagar en Recepción / Agencia" (fallback efectivo)
+                      </span>
+                    </label>
+
+                    <div className="flex flex-wrap items-center gap-3 pt-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveStaffConfig}
+                        className="px-6 py-3 bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs rounded-xl cursor-pointer"
+                      >
+                        Guardar Configuración en esta Tablet
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleFullscreen}
+                        className="px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                        <span>{isFullscreen ? 'Salir Pantalla Completa' : 'Activar Pantalla Completa'}</span>
+                      </button>
+                      {configSavedFlash && (
+                        <span className="text-xs font-bold text-emerald-600 flex items-center gap-1">
+                          <Check className="w-4 h-4" /> Guardado
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {staffTab === 'discount' && (
+                  <div className="space-y-4 max-w-lg">
+                    <p className="text-xs text-slate-600">
+                      Aplicá un descuento discrecional solo para el pedido actual (se reinicia a{' '}
+                      <strong>0%</strong> automáticamente al terminar o al volver a reposo).
+                    </p>
+                    <div className="grid grid-cols-5 gap-2">
+                      {[0, 5, 10, 15, 20].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => setAdvisorDiscountPercent(pct)}
+                          className={`py-3.5 rounded-2xl text-sm font-black cursor-pointer transition-all ${
+                            advisorDiscountPercent === pct
+                              ? 'bg-emerald-600 text-white shadow-md'
+                              : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                          }`}
+                        >
+                          {pct === 0 ? '0%' : `${pct}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {staffTab === 'history' && (
+                  <div className="space-y-3">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={historySearch}
+                        onChange={(e) => setHistorySearch(e.target.value)}
+                        placeholder="Buscar por código, pasajero, excursión o fecha..."
+                        className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                      />
+                    </div>
+                    <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="bg-slate-50 text-slate-500 font-mono uppercase text-[10px]">
+                          <tr>
+                            <th className="py-2.5 px-3">Código</th>
+                            <th className="py-2.5 px-3">Pasajero</th>
+                            <th className="py-2.5 px-3">Excursión</th>
+                            <th className="py-2.5 px-3">Fecha</th>
+                            <th className="py-2.5 px-3">Estado</th>
+                            <th className="py-2.5 px-3 text-right">Ver</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredHistory.map((b) => (
+                            <tr key={b.id} className="hover:bg-slate-50">
+                              <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                                {b.code}
+                              </td>
+                              <td className="py-2.5 px-3 font-semibold text-slate-800">
+                                {b.customerName}
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-600">{b.excursionTitle}</td>
+                              <td className="py-2.5 px-3 font-mono text-slate-500">{b.date}</td>
+                              <td className="py-2.5 px-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                                    b.status === 'CONFIRMADA'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {b.status}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsStaffDrawerOpen(false);
+                                    onOpenTicketDetails(b);
+                                  }}
+                                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg font-bold text-slate-700 cursor-pointer"
+                                >
+                                  Detalles
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

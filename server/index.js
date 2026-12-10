@@ -176,6 +176,14 @@ const upload = multer({
 });
 
 // ==========================================
+// HEALTH CHECK (Used by Tablet Kiosk Heartbeat)
+// ==========================================
+app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, timestamp: Date.now() });
+});
+
+// ==========================================
 // EXCURSIONS API
 // ==========================================
 

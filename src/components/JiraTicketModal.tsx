@@ -56,7 +56,7 @@ export interface Booking {
   shiftId?: string;
   shiftTime?: string;
   shiftName?: string;
-  source?: 'mostrador-san-martin' | 'mostrador-san-martin-payway' | 'web' | 'whatsapp' | 'telefono';
+  source?: 'mostrador-san-martin' | 'mostrador-san-martin-payway' | 'kiosco-tablet' | 'web' | 'whatsapp' | 'telefono' | (string & {});
   paymentMethod?: string;
   paymentDetails?: {
     gateway?: string;

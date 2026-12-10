@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { 
   Compass, 
   Anchor, 
@@ -84,6 +84,7 @@ import { NotificationsModal, UserNotification } from './components/Notifications
 import { TravelerUser, INITIAL_TRAVELERS } from './data/usersData';
 import { TravelerDashboard } from './components/TravelerDashboard';
 import { AdvisorDashboard } from './components/AdvisorDashboard';
+import { KioskErrorBoundary } from './components/KioskErrorBoundary';
 import { AdminPromosExcursions } from './components/AdminPromosExcursions';
 import { AdminAnalyticsReports } from './components/AdminAnalyticsReports';
 import { AdminSiteContent } from './components/AdminSiteContent';
@@ -310,13 +311,16 @@ export default function App() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
 
-  // Restore saved session on mount if present
+  // Restore saved session on mount if present (auto-boot Kiosk tablets directly into advisor-board)
   useEffect(() => {
     const saved = getSavedSession();
     if (saved) {
       setUserRole(saved.role);
       setUserName(saved.name);
       setUserEmail(saved.email);
+      if (saved.role === 'asesor') {
+        setCurrentView('advisor-board');
+      }
     }
   }, []);
 
@@ -334,6 +338,22 @@ export default function App() {
 
   const knownBookingIdsRef = useRef<Set<string>>(new Set());
   const bookingsHydratedRef = useRef<boolean>(false);
+
+  // Silent server refresh helper (used by Kiosk on idle & network reconnect)
+  const refreshCatalogFromServer = useCallback(() => {
+    fetchExcursionsAsync().then(fresh => {
+      if (fresh && fresh.length > 0) {
+        setExcursionsList(fresh);
+      }
+    });
+    fetchBookingsAsync(INITIAL_BOOKINGS).then(freshBookings => {
+      if (freshBookings && freshBookings.length > 0) {
+        knownBookingIdsRef.current = new Set(freshBookings.map(b => b.id));
+        bookingsHydratedRef.current = true;
+        setBookings(freshBookings);
+      }
+    });
+  }, []);
 
   // Sync fresh excursions, site content and bookings from persistent API on mount
   useEffect(() => {
@@ -1095,8 +1115,8 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col selection:bg-[#00A896] selection:text-white font-sans overflow-x-hidden w-full max-w-full">
       
-      {/* 1. TOP UTILITY BAR (Solo visible para usuarios autenticados) */}
-      {userRole && (
+      {/* 1. TOP UTILITY BAR (Oculta en Modo Kiosco Tablet) */}
+      {userRole && currentView !== 'advisor-board' && (
         <div className="bg-slate-100 border-b border-slate-200 py-2 px-4 sm:px-6 text-[11px] sm:text-xs text-slate-600 font-mono flex flex-wrap justify-between items-center gap-2 sm:gap-4 animate-in fade-in duration-200">
           <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
             <span className="flex items-center gap-1.5 text-slate-800 font-semibold">
@@ -1141,7 +1161,8 @@ export default function App() {
         </div>
       )}
 
-      {/* 2. MAIN HEADER NAVIGATION */}
+      {/* 2. MAIN HEADER NAVIGATION (Oculta en Modo Kiosco Tablet) */}
+      {currentView !== 'advisor-board' && (
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-xl border-b border-slate-200/80 h-16 sm:h-20 flex items-center shadow-sm w-full max-w-full">
         <div className="max-w-7xl w-full mx-auto px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
           
@@ -1284,6 +1305,7 @@ export default function App() {
 
         </div>
       </header>
+      )}
 
       {/* MOBILE NAV MENU */}
       <AnimatePresence>
@@ -2350,19 +2372,24 @@ export default function App() {
       )}
 
       {/* ========================================================================= */}
-      {/* VIEW 4: ADVISOR DASHBOARD (ROL ASESOR) */}
+      {/* VIEW 4: ADVISOR KIOSK TABLET MODE (ROL ASESOR) */}
       {/* ========================================================================= */}
       {currentView === 'advisor-board' && (
-        <section className="py-8 flex-1 w-full">
-          <AdvisorDashboard
-            travelers={travelersList}
-            bookings={bookings}
-            excursions={excursionsList}
-            onUpdateTravelerDiscount={handleUpdateTravelerDiscount}
-            onCreateBookingForTraveler={handleCreateBookingForTraveler}
-            onPaywayBookingConfirmed={handlePaywayBookingConfirmed}
-            onOpenTicketDetails={(b) => setSelectedTicket(b)}
-          />
+        <section className="flex-1 w-full">
+          <KioskErrorBoundary>
+            <AdvisorDashboard
+              travelers={travelersList}
+              bookings={bookings}
+              excursions={excursionsList}
+              onUpdateTravelerDiscount={handleUpdateTravelerDiscount}
+              onCreateBookingForTraveler={handleCreateBookingForTraveler}
+              onPaywayBookingConfirmed={handlePaywayBookingConfirmed}
+              onOpenTicketDetails={(b) => setSelectedTicket(b)}
+              currentUserName={userName || 'Asesor Comercial'}
+              onLogout={handleLogout}
+              onRefreshCatalog={refreshCatalogFromServer}
+            />
+          </KioskErrorBoundary>
         </section>
       )}
 

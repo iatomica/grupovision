@@ -55,6 +55,10 @@ interface PaywayPaymentModalProps {
   amountARS: number;
   emittedBy?: string; // 'Web (Turista)' or advisor name
   onSuccess: (booking: Booking) => void;
+  kioskMode?: boolean;
+  onProcessingChange?: (isProcessing: boolean) => void;
+  onFallbackToCounter?: () => void;
+  onCapacityConflict?: (message: string) => void;
 }
 
 export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
@@ -63,7 +67,11 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
   bookingData,
   amountARS,
   emittedBy = 'Web (Turista)',
-  onSuccess
+  onSuccess,
+  kioskMode = false,
+  onProcessingChange,
+  onFallbackToCounter,
+  onCapacityConflict
 }) => {
   // Modal Stages: 'form' | 'processing' | 'success' | 'error'
   const [stage, setStage] = useState<'form' | 'processing' | 'success' | 'error'>('form');
@@ -89,16 +97,44 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
   // Results
   const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(null);
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [isCapacityError, setIsCapacityError] = useState<boolean>(false);
 
-  // Reset modal state and generate fresh idempotency key on open
+  const wipeSensitiveCardFields = () => {
+    setCardNumber('');
+    setCardHolderName('');
+    setDocNumber('');
+    setExpiryMonth('');
+    setExpiryYear('');
+    setSecurityCode('');
+    setInstallments(1);
+    setCardType('credit');
+  };
+
+  // Reset modal state, generate fresh idempotency key on open, and WIPE card data on close (PCI/Kiosk privacy)
   useEffect(() => {
     if (isOpen) {
       setStage('form');
       setErrorMessage('');
+      setIsCapacityError(false);
       setConfirmedBooking(null);
       setCheckoutTxId(`GV-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`);
+    } else {
+      wipeSensitiveCardFields();
+      onProcessingChange?.(false);
     }
   }, [isOpen]);
+
+  // Notify parent when processing state changes so Kiosk inactivity timer pauses mid-charge
+  useEffect(() => {
+    onProcessingChange?.(stage === 'processing');
+  }, [stage, onProcessingChange]);
+
+  // Wipe card fields on unmount as extra safeguard
+  useEffect(() => {
+    return () => {
+      onProcessingChange?.(false);
+    };
+  }, []);
 
   // Sync initial bookingData if changed
   useEffect(() => {
@@ -188,11 +224,14 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
       const data = await res.json();
 
       if (res.ok && data.success && data.booking) {
+        wipeSensitiveCardFields();
         setConfirmedBooking(data.booking);
         setStage('success');
         onSuccess(data.booking);
       } else {
-        setErrorMessage(data.error || 'No se pudo procesar la transacción con la tarjeta.');
+        const errMsg = data.error || 'No se pudo procesar la transacción con la tarjeta.';
+        setErrorMessage(errMsg);
+        setIsCapacityError(res.status === 409);
         // Generate a fresh siteTransactionId for any retry attempt
         setCheckoutTxId(`GV-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`);
         setStage('error');
@@ -683,20 +722,41 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                 </p>
               </div>
 
-              <div className="pt-4 flex items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setStage('form')}
-                  className="px-6 py-3 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs shadow-md transition-all cursor-pointer"
-                >
-                  Reintentar Pago
-                </button>
+              <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+                {isCapacityError && onCapacityConflict ? (
+                  <button
+                    type="button"
+                    onClick={() => onCapacityConflict(errorMessage)}
+                    className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs shadow-md transition-all cursor-pointer"
+                  >
+                    Elegir otra fecha / turno
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setStage('form')}
+                    className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs shadow-md transition-all cursor-pointer"
+                  >
+                    Reintentar con otra tarjeta
+                  </button>
+                )}
+
+                {kioskMode && !isCapacityError && onFallbackToCounter && (
+                  <button
+                    type="button"
+                    onClick={onFallbackToCounter}
+                    className="w-full sm:w-auto px-5 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-md transition-all cursor-pointer"
+                  >
+                    Reservar y pagar en Recepción
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer"
                 >
-                  Cerrar
+                  Volver
                 </button>
               </div>
             </div>

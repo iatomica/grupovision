@@ -1,0 +1,18 @@
+{
+  "name": "Grupo Visión Bariloche · Kiosco",
+  "short_name": "GV Kiosco",
+  "description": "Terminal táctil de reservas y excursiones en San Carlos de Bariloche · Grupo Visión EVT",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0F172A",
+  "theme_color": "#0F172A",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
