@@ -27,9 +27,6 @@ import {
   ChevronDown,
   CalendarDays,
   CreditCard,
-  Lock,
-  Unlock,
-  Wifi,
   WifiOff,
   Maximize2,
   Minimize2,
@@ -40,7 +37,6 @@ import {
   Search,
   Building2,
   X,
-  Delete,
   ShoppingBag,
   Smartphone,
   Download,
@@ -118,7 +114,6 @@ interface AdditionalPassenger {
 
 interface KioskConfig {
   locationName: string;
-  staffPin: string;
   inactivitySeconds: number;
   allowPayAtCounter: boolean;
   autoFullscreen: boolean;
@@ -128,7 +123,6 @@ const KIOSK_CONFIG_KEY = 'gv_kiosk_config_v1';
 
 const DEFAULT_KIOSK_CONFIG: KioskConfig = {
   locationName: 'Mostrador San Martín 398',
-  staffPin: '2026',
   inactivitySeconds: 90,
   allowPayAtCounter: true,
   autoFullscreen: true
@@ -143,9 +137,6 @@ function loadKioskConfig(): KioskConfig {
       locationName: typeof parsed.locationName === 'string' && parsed.locationName.trim()
         ? parsed.locationName
         : DEFAULT_KIOSK_CONFIG.locationName,
-      staffPin: typeof parsed.staffPin === 'string' && /^\d{4}$/.test(parsed.staffPin)
-        ? parsed.staffPin
-        : DEFAULT_KIOSK_CONFIG.staffPin,
       inactivitySeconds: typeof parsed.inactivitySeconds === 'number' && parsed.inactivitySeconds >= 30
         ? parsed.inactivitySeconds
         : DEFAULT_KIOSK_CONFIG.inactivitySeconds,
@@ -774,11 +765,8 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   const [successCountdown, setSuccessCountdown] = useState<number>(40);
 
   // =========================================================================
-  // STAFF CONSOLE (PIN-PROTECTED)
+  // ADVISOR / STAFF CONSOLE (DIRECT ACCESS VIA LOGGED-IN ASESOR ROLE)
   // =========================================================================
-  const [isPinModalOpen, setIsPinModalOpen] = useState(false);
-  const [pinEntry, setPinEntry] = useState('');
-  const [pinError, setPinError] = useState(false);
   const [isStaffDrawerOpen, setIsStaffDrawerOpen] = useState(false);
   const [staffTab, setStaffTab] = useState<'config' | 'discount' | 'history'>('config');
   const [historySearch, setHistorySearch] = useState('');
@@ -818,9 +806,6 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     setIsPaywayProcessing(false);
     setShowIdleWarning(false);
     setIdleCountdown(20);
-    setIsPinModalOpen(false);
-    setPinEntry('');
-    setPinError(false);
     setIsStaffDrawerOpen(false);
     setIsMobileCartOpen(false);
     setShowStep2PaxEditor(false);
@@ -1086,33 +1071,18 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   };
 
   // =========================================================================
-  // STAFF PIN KEYPAD HANDLERS
+  // ADVISOR CONSOLE CONFIG HANDLER
   // =========================================================================
-  const handlePinDigit = (digit: string) => {
-    if (pinEntry.length >= 4) return;
-    const next = pinEntry + digit;
-    setPinEntry(next);
-    setPinError(false);
-    if (next.length === 4) {
-      if (next === kioskConfig.staffPin) {
-        setIsPinModalOpen(false);
-        setPinEntry('');
-        setConfigDraft(kioskConfig);
-        setIsStaffDrawerOpen(true);
-      } else {
-        setPinError(true);
-        window.setTimeout(() => setPinEntry(''), 450);
-      }
-    }
+  const openStaffConsole = () => {
+    setConfigDraft(kioskConfig);
+    setIsStaffDrawerOpen(true);
   };
 
   const handleSaveStaffConfig = () => {
-    const cleanPin = /^\d{4}$/.test(configDraft.staffPin) ? configDraft.staffPin : kioskConfig.staffPin;
     const cleanLoc = configDraft.locationName.trim() || DEFAULT_KIOSK_CONFIG.locationName;
     const updated: KioskConfig = {
       ...configDraft,
-      locationName: cleanLoc,
-      staffPin: cleanPin
+      locationName: cleanLoc
     };
     setKioskConfig(updated);
     saveKioskConfig(updated);
@@ -1271,16 +1241,12 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3">
-              <span
-                className={`px-3 py-1.5 rounded-full text-xs font-mono font-bold flex items-center gap-1.5 backdrop-blur-md border ${
-                  isOnline
-                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
-                    : 'bg-rose-500/30 text-rose-200 border-rose-400/40 animate-pulse'
-                }`}
-              >
-                {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-                <span>{isOnline ? t.online : t.offline}</span>
-              </span>
+              {!isOnline && (
+                <span className="px-3 py-1.5 rounded-full text-xs font-mono font-bold flex items-center gap-1.5 backdrop-blur-md border bg-rose-500/30 text-rose-200 border-rose-400/40 animate-pulse">
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span>{t.offline}</span>
+                </span>
+              )}
 
               <span className="hidden sm:inline-flex px-3 py-1.5 rounded-full bg-white/10 backdrop-blur-md text-white font-mono text-xs font-bold border border-white/15">
                 {nowClock}
@@ -1304,14 +1270,11 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => {
-                  setPinEntry('');
-                  setPinError(false);
-                  setIsPinModalOpen(true);
-                }}
+                onClick={openStaffConsole}
                 className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white backdrop-blur-md border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                title={t.staff}
               >
-                <Lock className="w-3.5 h-3.5 text-[#00A896]" />
+                <Settings className="w-3.5 h-3.5 text-[#00A896]" />
                 <span>{t.staff}</span>
               </button>
             </div>
@@ -1410,18 +1373,14 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                 </div>
               </div>
 
-              {/* Right Controls: Online, Lang, Fullscreen, Cancel/Home, Staff PIN */}
+              {/* Right Controls: Offline alert (only if down), Lang, Fullscreen, Cancel/Home, Staff Config */}
               <div className="flex items-center gap-1.5 sm:gap-2">
-                <span
-                  className={`hidden md:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-mono font-bold items-center gap-1.5 border ${
-                    isOnline
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/25'
-                      : 'bg-rose-500/25 text-rose-200 border-rose-400/40 animate-pulse'
-                  }`}
-                >
-                  {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-                  <span>{isOnline ? t.online : t.offline}</span>
-                </span>
+                {!isOnline && (
+                  <span className="hidden md:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-mono font-bold items-center gap-1.5 border bg-rose-500/25 text-rose-200 border-rose-400/40 animate-pulse">
+                    <WifiOff className="w-3.5 h-3.5" />
+                    <span>{t.offline}</span>
+                  </span>
+                )}
 
                 {/* Language Switcher */}
                 <div className="flex items-center bg-slate-800 rounded-xl p-1 border border-slate-700">
@@ -1465,18 +1424,14 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                   <span className="hidden xs:inline sm:inline">{t.cancelRestart}</span>
                 </button>
 
-                {/* Discreet Staff PIN button */}
+                {/* Direct Advisor Config / Panel button (authenticated by asesor login) */}
                 <button
                   type="button"
-                  onClick={() => {
-                    setPinEntry('');
-                    setPinError(false);
-                    setIsPinModalOpen(true);
-                  }}
+                  onClick={openStaffConsole}
                   className="p-2 sm:p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
                   title={t.staff}
                 >
-                  <Lock className="w-4 h-4 text-[#00A896]" />
+                  <Settings className="w-4 h-4 text-[#00A896]" />
                 </button>
               </div>
             </div>
@@ -3287,95 +3242,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
       </AnimatePresence>
 
       {/* ================================================================= */}
-      {/* STAFF PIN KEYPAD MODAL                                            */}
-      {/* ================================================================= */}
-      <AnimatePresence>
-        {isPinModalOpen && (
-          <div
-            onClick={() => setIsPinModalOpen(false)}
-            className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
-          >
-            <motion.div
-              onClick={(e) => e.stopPropagation()}
-              initial={{ opacity: 0, scale: 0.94 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.94 }}
-              className="bg-white rounded-3xl max-w-xs w-full p-6 shadow-2xl space-y-5 text-center"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-mono font-bold uppercase text-slate-400 flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 text-[#00A896]" />
-                  Acceso Staff / Asesor
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setIsPinModalOpen(false)}
-                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* 4 PIN dots */}
-              <div className="flex items-center justify-center gap-3 py-2">
-                {[0, 1, 2, 3].map((i) => (
-                  <div
-                    key={i}
-                    className={`w-4 h-4 rounded-full transition-all ${
-                      pinError
-                        ? 'bg-rose-500 scale-110'
-                        : i < pinEntry.length
-                        ? 'bg-[#00A896] scale-110'
-                        : 'bg-slate-200'
-                    }`}
-                  />
-                ))}
-              </div>
-              {pinError && (
-                <div className="text-xs font-bold text-rose-600 -mt-2">PIN incorrecto</div>
-              )}
-
-              {/* Tactile 0-9 Keypad */}
-              <div className="grid grid-cols-3 gap-2.5">
-                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => handlePinDigit(d)}
-                    className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
-                  >
-                    {d}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setPinEntry('')}
-                  className="h-14 rounded-2xl bg-slate-50 hover:bg-slate-100 text-slate-500 font-bold text-xs cursor-pointer"
-                >
-                  Limpiar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handlePinDigit('0')}
-                  className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
-                >
-                  0
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPinEntry((prev) => prev.slice(0, -1))}
-                  className="h-14 rounded-2xl bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
-                >
-                  <Delete className="w-5 h-5" />
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* ================================================================= */}
-      {/* PIN-UNLOCKED STAFF CONSOLE MODAL                                  */}
+      {/* ADVISOR / STAFF CONSOLE MODAL                                     */}
       {/* ================================================================= */}
       <AnimatePresence>
         {isStaffDrawerOpen && (
@@ -3395,12 +3262,12 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
               <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-9 h-9 rounded-xl bg-[#00A896]/20 text-[#00A896] flex items-center justify-center">
-                    <Unlock className="w-5 h-5" />
+                    <Settings className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="font-black text-base">Consola Staff · Modo Kiosco</h3>
+                    <h3 className="font-black text-base">Consola Asesor · Modo Kiosco</h3>
                     <p className="text-[11px] font-mono text-slate-400">
-                      Operador: {currentUserName} · WakeLock: {wakeLockActive ? 'Activo' : 'N/D'}
+                      Asesor: {currentUserName} · WakeLock: {wakeLockActive ? 'Activo' : 'N/D'}
                     </p>
                   </div>
                 </div>
@@ -3476,46 +3343,25 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                          Timeout Inactividad (segundos)
-                        </label>
-                        <select
-                          value={configDraft.inactivitySeconds}
-                          onChange={(e) =>
-                            setConfigDraft((p) => ({
-                              ...p,
-                              inactivitySeconds: Number(e.target.value)
-                            }))
-                          }
-                          className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900"
-                        >
-                          <option value={60}>60 segundos</option>
-                          <option value={90}>90 segundos (Recomendado)</option>
-                          <option value={120}>120 segundos</option>
-                          <option value={180}>180 segundos</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                          PIN Staff (4 dígitos)
-                        </label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={4}
-                          value={configDraft.staffPin}
-                          onChange={(e) =>
-                            setConfigDraft((p) => ({
-                              ...p,
-                              staffPin: e.target.value.replace(/\D/g, '').slice(0, 4)
-                            }))
-                          }
-                          className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900"
-                        />
-                      </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                        Timeout Inactividad (segundos)
+                      </label>
+                      <select
+                        value={configDraft.inactivitySeconds}
+                        onChange={(e) =>
+                          setConfigDraft((p) => ({
+                            ...p,
+                            inactivitySeconds: Number(e.target.value)
+                          }))
+                        }
+                        className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900"
+                      >
+                        <option value={60}>60 segundos</option>
+                        <option value={90}>90 segundos (Recomendado)</option>
+                        <option value={120}>120 segundos</option>
+                        <option value={180}>180 segundos</option>
+                      </select>
                     </div>
 
                     <label className="flex items-center gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
