@@ -56,6 +56,58 @@ import {
   getNextAvailableDeparture
 } from '../utils/calendarCapacity';
 import { KIOSK_TRANSLATIONS, KioskLang } from '../data/kioskTranslations';
+import {
+  getExcursionPrice,
+  getExcursionChildPrice,
+  getExcursionSeniorPrice
+} from '../data/translations';
+
+interface PaxCounts {
+  adults: number;
+  children: number;
+  seniors: number;
+  infants: number;
+}
+
+function computeExcursionGroupPricing(
+  ex: Excursion,
+  lang: KioskLang,
+  pax: PaxCounts
+) {
+  const adultPrice = getExcursionPrice(ex, lang);
+  const configuredChild = getExcursionChildPrice(ex, lang);
+  const configuredSenior = getExcursionSeniorPrice(ex, lang);
+
+  const hasChildSpecial = configuredChild !== null;
+  const hasSeniorSpecial = configuredSenior !== null;
+
+  const childPrice = hasChildSpecial ? configuredChild! : adultPrice;
+  const seniorPrice = hasSeniorSpecial ? configuredSenior! : adultPrice;
+  const infantPrice = 0;
+
+  const groupSubtotal =
+    pax.adults * adultPrice +
+    pax.children * childPrice +
+    pax.seniors * seniorPrice +
+    pax.infants * infantPrice;
+
+  const totalCount = pax.adults + pax.children + pax.seniors + pax.infants;
+  const fullAdultEquivalent = totalCount * adultPrice;
+  const groupSavings = Math.max(0, fullAdultEquivalent - groupSubtotal);
+
+  return {
+    adultPrice,
+    childPrice,
+    seniorPrice,
+    infantPrice,
+    hasChildSpecial,
+    hasSeniorSpecial,
+    childIsFree: childPrice === 0,
+    seniorIsFree: seniorPrice === 0,
+    groupSubtotal,
+    groupSavings
+  };
+}
 
 interface AdditionalPassenger {
   id: string;
@@ -547,7 +599,20 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   const [childrenCount, setChildrenCount] = useState<number>(0);
   const [seniorsCount, setSeniorsCount] = useState<number>(0);
   const [infantsCount, setInfantsCount] = useState<number>(0);
+  const [showStep2PaxEditor, setShowStep2PaxEditor] = useState<boolean>(false);
   const [capacityConflictMsg, setCapacityConflictMsg] = useState<string | null>(null);
+
+  const totalGuests = adultsCount + childrenCount + seniorsCount + infantsCount;
+  const maxStep1Guests = 15;
+
+  const paxSummaryShort = useMemo(() => {
+    const parts: string[] = [];
+    if (adultsCount > 0) parts.push(`${adultsCount} ${t.adults}`);
+    if (childrenCount > 0) parts.push(`${childrenCount} ${t.children}`);
+    if (seniorsCount > 0) parts.push(`${seniorsCount} ${t.seniors}`);
+    if (infantsCount > 0) parts.push(`${infantsCount} ${t.infants}`);
+    return parts.join(' · ');
+  }, [adultsCount, childrenCount, seniorsCount, infantsCount, t]);
 
   // Generate next 14 days for quick touch selection
   const next14Days = useMemo(() => {
@@ -576,12 +641,19 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   const activeShiftSummary = useMemo(() => {
     if (!dayCapacity || dayCapacity.shiftsSummary.length === 0) return null;
     const found = dayCapacity.shiftsSummary.find((s) => s.shift.id === selectedShiftId);
+    if (found && !found.isSoldOut && !found.isAdvanceBlocked && found.availableSpots >= totalGuests) {
+      return found;
+    }
+    const fittingShift = dayCapacity.shiftsSummary.find(
+      (s) => !s.isSoldOut && !s.isAdvanceBlocked && s.availableSpots >= totalGuests
+    );
+    if (fittingShift) return fittingShift;
     if (found && !found.isSoldOut && !found.isAdvanceBlocked) return found;
     return (
       dayCapacity.shiftsSummary.find((s) => !s.isSoldOut && !s.isAdvanceBlocked) ||
       dayCapacity.shiftsSummary[0]
     );
-  }, [dayCapacity, selectedShiftId]);
+  }, [dayCapacity, selectedShiftId, totalGuests]);
 
   // Auto-sync selectedShiftId when date/excursion changes
   useEffect(() => {
@@ -590,7 +662,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     }
   }, [activeShiftSummary, selectedShiftId]);
 
-  const isSelectedSlotBookable = Boolean(
+  const isSlotOpen = Boolean(
     dayCapacity &&
       dayCapacity.isOperational &&
       !dayCapacity.isBlocked &&
@@ -601,37 +673,32 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
       activeShiftSummary.availableSpots > 0
   );
 
-  const maxSpotsForSlot = isSelectedSlotBookable ? activeShiftSummary!.availableSpots : 0;
-  const totalGuests = adultsCount + childrenCount + seniorsCount + infantsCount;
+  const maxSpotsForSlot = isSlotOpen ? activeShiftSummary!.availableSpots : 0;
+  const hasCapacityShortfall = isSlotOpen && maxSpotsForSlot < totalGuests;
+  const isSelectedSlotBookable = isSlotOpen && maxSpotsForSlot >= totalGuests && totalGuests >= 1;
 
-  // Clamp passenger count if user switches to a date/shift with fewer available spots
-  useEffect(() => {
-    if (maxSpotsForSlot > 0 && totalGuests > maxSpotsForSlot) {
-      let excess = totalGuests - maxSpotsForSlot;
-      let inf = infantsCount;
-      let ch = childrenCount;
-      let sr = seniorsCount;
-      let ad = adultsCount;
-      const takeInf = Math.min(inf, excess); inf -= takeInf; excess -= takeInf;
-      const takeCh = Math.min(ch, excess); ch -= takeCh; excess -= takeCh;
-      const takeSr = Math.min(sr, excess); sr -= takeSr; excess -= takeSr;
-      if (excess > 0) ad = Math.max(1, ad - excess);
-      setInfantsCount(inf);
-      setChildrenCount(ch);
-      setSeniorsCount(sr);
-      setAdultsCount(ad);
-    }
-  }, [maxSpotsForSlot]);
-
-  // Helper when user picks an excursion in Step 1: auto-select its next available date
+  // Helper when user picks an excursion in Step 1: auto-select its next available date that fits the group
   const handleSelectExcursion = (ex: Excursion) => {
     setSelectedExcursion(ex);
     setCapacityConflictMsg(null);
-    const nextDep = getNextAvailableDeparture(ex, bookings);
-    if (nextDep) {
-      setSelectedDate(nextDep.dateStr);
+    const matchingDay = next14Days.find((d) => {
+      const cap = getDayLiveCapacity(ex, d.dateStr, bookings);
+      return (
+        cap.isOperational &&
+        !cap.isBlocked &&
+        !cap.isPast &&
+        !cap.isAdvanceBlocked &&
+        !cap.isSoldOut &&
+        cap.shiftsSummary.some(
+          (s) => !s.isSoldOut && !s.isAdvanceBlocked && s.availableSpots >= totalGuests
+        )
+      );
+    });
+    if (matchingDay) {
+      setSelectedDate(matchingDay.dateStr);
     } else {
-      setSelectedDate(tomorrowStr);
+      const nextDep = getNextAvailableDeparture(ex, bookings);
+      setSelectedDate(nextDep ? nextDep.dateStr : tomorrowStr);
     }
     setSelectedShiftId('');
   };
@@ -654,22 +721,33 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   const [advisorDiscountPercent, setAdvisorDiscountPercent] = useState<number>(0);
 
   // =========================================================================
-  // PRICING (4 PASSENGER VARIANTS)
+  // PRICING (4 PASSENGER VARIANTS — UNIFIED WITH CATALOG POLICIES)
   // =========================================================================
-  const adultPrice = selectedExcursion?.priceNum || 0;
-  const childPrice =
-    typeof selectedExcursion?.priceChild === 'number'
-      ? selectedExcursion.priceChild
-      : Math.round(adultPrice * 0.8);
-  const seniorPrice =
-    typeof selectedExcursion?.priceSenior === 'number'
-      ? selectedExcursion.priceSenior
-      : adultPrice;
+  const selectedPricing = useMemo(() => {
+    if (!selectedExcursion) {
+      return {
+        adultPrice: 0,
+        childPrice: 0,
+        seniorPrice: 0,
+        infantPrice: 0,
+        hasChildSpecial: false,
+        hasSeniorSpecial: false,
+        childIsFree: false,
+        seniorIsFree: false,
+        groupSubtotal: 0,
+        groupSavings: 0
+      };
+    }
+    return computeExcursionGroupPricing(selectedExcursion, kioskLang, {
+      adults: adultsCount,
+      children: childrenCount,
+      seniors: seniorsCount,
+      infants: infantsCount
+    });
+  }, [selectedExcursion, kioskLang, adultsCount, childrenCount, seniorsCount, infantsCount]);
 
-  const subtotal =
-    adultsCount * adultPrice +
-    childrenCount * childPrice +
-    seniorsCount * seniorPrice; // Infants $0
+  const { adultPrice, childPrice, seniorPrice } = selectedPricing;
+  const subtotal = selectedPricing.groupSubtotal;
   const discountAmount = Math.round(subtotal * (advisorDiscountPercent / 100));
   const finalTotal = Math.max(0, subtotal - discountAmount);
 
@@ -745,6 +823,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     setPinError(false);
     setIsStaffDrawerOpen(false);
     setIsMobileCartOpen(false);
+    setShowStep2PaxEditor(false);
     setLastCreatedTicket(null);
     setCapacityConflictMsg(null);
     setKioskStep(1);
@@ -1494,134 +1573,339 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div className="lg:col-span-8 space-y-5">
                 {/* --------------------------------------------------------- */}
-                {/* STEP 1: CHOOSE EXCURSION (TOUCH VISUAL GRID)              */}
+                {/* STEP 1: CHOOSE PASSENGER TYPES + EXCURSION (LIVE PRICING) */}
                 {/* --------------------------------------------------------- */}
                 {kioskStep === 1 && (
                   <motion.div
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-7 shadow-xs space-y-5"
+                    className="space-y-5"
                   >
-                    <div className="border-b border-slate-100 pb-4">
-                      <h2 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
-                        <Compass className="w-6 h-6 text-[#00A896]" />
-                        <span>{t.step1Title}</span>
-                      </h2>
-                      <p className="text-xs sm:text-sm text-slate-500 mt-1">{t.step1Sub}</p>
-                    </div>
+                    {/* 1A: PASSENGER TYPE & QUANTITY SELECTOR (UPFRONT) */}
+                    <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+                        <div>
+                          <h2 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
+                            <Users className="w-5 h-5 text-[#00A896]" />
+                            <span>{t.whoIsTravelingTitle}</span>
+                          </h2>
+                          <p className="text-xs text-slate-500 mt-0.5">{t.whoIsTravelingSub}</p>
+                        </div>
+                        <div className="px-3 py-1.5 rounded-2xl bg-slate-900 text-white font-mono text-xs font-bold flex items-center gap-1.5 shrink-0">
+                          <Users className="w-3.5 h-3.5 text-[#00A896]" />
+                          <span>{totalGuests} pax</span>
+                        </div>
+                      </div>
 
-                    {/* Category Filter Pills */}
-                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                      {[
-                        { id: 'TODAS', label: t.catAll, icon: Sparkles },
-                        { id: 'Lagos', label: t.catLakes, icon: Waves },
-                        { id: 'Montaña', label: t.catMountain, icon: Mountain },
-                        { id: 'Clásica', label: t.catClassic, icon: Sun }
-                      ].map((cat) => {
-                        const Icon = cat.icon;
-                        const active = categoryFilter === cat.id;
-                        return (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => setCategoryFilter(cat.id)}
-                            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2 shrink-0 cursor-pointer transition-all ${
-                              active
-                                ? 'bg-slate-900 text-white shadow-sm'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                            }`}
-                          >
-                            <Icon className="w-4 h-4" />
-                            <span>{cat.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Excursions Grid */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {filteredExcursions.map((ex) => {
-                        const isSelected = selectedExcursion?.id === ex.id;
-                        const nextDep = getNextAvailableDeparture(ex, bookings);
-                        return (
-                          <button
-                            key={ex.id}
-                            type="button"
-                            onClick={() => handleSelectExcursion(ex)}
-                            className={`rounded-3xl border-2 text-left overflow-hidden transition-all flex flex-col justify-between group cursor-pointer active:scale-[0.99] ${
-                              isSelected
-                                ? 'border-[#00A896] ring-4 ring-[#00A896]/20 bg-[#00A896]/5 shadow-lg'
-                                : 'border-slate-200 hover:border-slate-300 bg-white shadow-xs'
-                            }`}
-                          >
-                            <div className="relative h-40 w-full overflow-hidden bg-slate-100">
-                              <img
-                                src={ex.image}
-                                alt={ex.title}
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                onError={(e) => {
-                                  (e.target as HTMLImageElement).src =
-                                    '/images/excursiones/circuito-chico.webp';
-                                }}
-                              />
-                              <div className="absolute top-2.5 left-2.5 bg-slate-950/80 backdrop-blur-xs text-white text-[11px] font-mono px-2.5 py-1 rounded-lg">
-                                {ex.duration}
-                              </div>
-                              {isSelected && (
-                                <div className="absolute top-2.5 right-2.5 bg-[#00A896] text-white px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 shadow-md">
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>{t.selected}</span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {[
+                          {
+                            key: 'adults',
+                            label: t.adults,
+                            policy: t.adultsSub,
+                            badgeText: selectedExcursion
+                              ? `$${adultPrice.toLocaleString('es-AR')} c/u`
+                              : t.standardRateTag,
+                            badgeClass: 'bg-slate-200/80 text-slate-700',
+                            count: adultsCount,
+                            min: 1,
+                            set: setAdultsCount
+                          },
+                          {
+                            key: 'children',
+                            label: t.children,
+                            policy: selectedExcursion?.childAgePolicy || t.childrenSub,
+                            badgeText: selectedExcursion
+                              ? selectedPricing.childIsFree
+                                ? t.freeBadge
+                                : selectedPricing.hasChildSpecial
+                                ? `$${childPrice.toLocaleString('es-AR')} c/u`
+                                : `$${childPrice.toLocaleString('es-AR')} · ${t.standardRateTag}`
+                              : t.childReducedBadge,
+                            badgeClass: selectedExcursion
+                              ? selectedPricing.childIsFree
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : selectedPricing.hasChildSpecial
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-200/80 text-slate-600'
+                              : 'bg-amber-100 text-amber-800',
+                            count: childrenCount,
+                            min: 0,
+                            set: setChildrenCount
+                          },
+                          {
+                            key: 'seniors',
+                            label: t.seniors,
+                            policy: selectedExcursion?.seniorPolicy || t.seniorsSub,
+                            badgeText: selectedExcursion
+                              ? selectedPricing.seniorIsFree
+                                ? t.freeBadge
+                                : selectedPricing.hasSeniorSpecial
+                                ? `$${seniorPrice.toLocaleString('es-AR')} c/u`
+                                : `$${seniorPrice.toLocaleString('es-AR')} · ${t.standardRateTag}`
+                              : t.seniorSpecialBadge,
+                            badgeClass: selectedExcursion
+                              ? selectedPricing.seniorIsFree
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : selectedPricing.hasSeniorSpecial
+                                ? 'bg-indigo-100 text-indigo-800'
+                                : 'bg-slate-200/80 text-slate-600'
+                              : 'bg-indigo-100 text-indigo-800',
+                            count: seniorsCount,
+                            min: 0,
+                            set: setSeniorsCount
+                          },
+                          {
+                            key: 'infants',
+                            label: t.infants,
+                            policy: selectedExcursion?.infantAgePolicy || t.infantsSub,
+                            badgeText: t.freeBadge,
+                            badgeClass: 'bg-emerald-100 text-emerald-800',
+                            count: infantsCount,
+                            min: 0,
+                            set: setInfantsCount
+                          }
+                        ].map((row) => {
+                          const canInc = totalGuests < maxStep1Guests;
+                          const canDec = row.count > row.min;
+                          const active = row.count > 0;
+                          return (
+                            <div
+                              key={row.key}
+                              className={`p-3.5 rounded-2xl border-2 flex items-center justify-between gap-2 transition-all ${
+                                active
+                                  ? 'bg-[#00A896]/5 border-[#00A896]/40'
+                                  : 'bg-slate-50 border-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="font-extrabold text-slate-900 text-sm leading-tight">
+                                  {row.label}
                                 </div>
-                              )}
-                            </div>
-
-                            <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-                              <div>
-                                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#00A896]">
-                                  {ex.category}
+                                <div className="text-[11px] text-slate-500 truncate">
+                                  {row.policy}
+                                </div>
+                                <span
+                                  className={`inline-block text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${row.badgeClass}`}
+                                >
+                                  {row.badgeText}
                                 </span>
-                                <h3 className="font-extrabold text-slate-900 text-base leading-snug line-clamp-2 mt-0.5">
-                                  {ex.title}
-                                </h3>
-                                {nextDep && (
-                                  <div className="mt-1.5 text-[11px] font-mono text-emerald-700 bg-emerald-50 inline-flex items-center gap-1 px-2 py-0.5 rounded-md">
-                                    <Calendar className="w-3 h-3" />
-                                    <span>
-                                      {t.nextDeparture}: {nextDep.formattedDate} ({nextDep.availableSpots})
-                                    </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={!canDec}
+                                  onClick={() => canDec && row.set(row.count - 1)}
+                                  className="w-11 h-11 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-30 flex items-center justify-center text-slate-800 cursor-pointer active:scale-95"
+                                >
+                                  <Minus className="w-5 h-5" />
+                                </button>
+                                <span className="w-7 text-center font-mono font-black text-lg text-slate-900">
+                                  {row.count}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={!canInc}
+                                  onClick={() => canInc && row.set(row.count + 1)}
+                                  className="w-11 h-11 rounded-xl bg-[#00A896] hover:bg-[#028090] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer active:scale-95"
+                                >
+                                  <Plus className="w-5 h-5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs font-mono text-slate-600">
+                        <span className="truncate">{paxSummaryShort}</span>
+                        {infantsCount > 0 && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px]">
+                            ✓ {infantsCount} {t.infants} · {t.freeBadge}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 1B: EXCURSIONS CATALOG WITH LIVE GROUP TOTALS */}
+                    <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-7 shadow-xs space-y-5">
+                      <div className="border-b border-slate-100 pb-4">
+                        <h2 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+                          <Compass className="w-6 h-6 text-[#00A896]" />
+                          <span>{t.step1Title}</span>
+                        </h2>
+                        <p className="text-xs sm:text-sm text-slate-500 mt-1">{t.step1Sub}</p>
+                      </div>
+
+                      {/* Category Filter Pills */}
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {[
+                          { id: 'TODAS', label: t.catAll, icon: Sparkles },
+                          { id: 'Lagos', label: t.catLakes, icon: Waves },
+                          { id: 'Montaña', label: t.catMountain, icon: Mountain },
+                          { id: 'Clásica', label: t.catClassic, icon: Sun }
+                        ].map((cat) => {
+                          const Icon = cat.icon;
+                          const active = categoryFilter === cat.id;
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => setCategoryFilter(cat.id)}
+                              className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2 shrink-0 cursor-pointer transition-all ${
+                                active
+                                  ? 'bg-slate-900 text-white shadow-sm'
+                                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                              }`}
+                            >
+                              <Icon className="w-4 h-4" />
+                              <span>{cat.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Excursions Grid */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        {filteredExcursions.map((ex) => {
+                          const isSelected = selectedExcursion?.id === ex.id;
+                          const nextDep = getNextAvailableDeparture(ex, bookings);
+                          const exPricing = computeExcursionGroupPricing(ex, kioskLang, {
+                            adults: adultsCount,
+                            children: childrenCount,
+                            seniors: seniorsCount,
+                            infants: infantsCount
+                          });
+                          const nextHasEnoughSpots = nextDep
+                            ? nextDep.availableSpots >= totalGuests
+                            : false;
+
+                          return (
+                            <button
+                              key={ex.id}
+                              type="button"
+                              onClick={() => handleSelectExcursion(ex)}
+                              className={`rounded-3xl border-2 text-left overflow-hidden transition-all flex flex-col justify-between group cursor-pointer active:scale-[0.99] ${
+                                isSelected
+                                  ? 'border-[#00A896] ring-4 ring-[#00A896]/20 bg-[#00A896]/5 shadow-lg'
+                                  : 'border-slate-200 hover:border-slate-300 bg-white shadow-xs'
+                              }`}
+                            >
+                              <div className="relative h-40 w-full overflow-hidden bg-slate-100">
+                                <img
+                                  src={ex.image}
+                                  alt={ex.title}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                  onError={(e) => {
+                                    (e.target as HTMLImageElement).src =
+                                      '/images/excursiones/circuito-chico.webp';
+                                  }}
+                                />
+                                <div className="absolute top-2.5 left-2.5 bg-slate-950/80 backdrop-blur-xs text-white text-[11px] font-mono px-2.5 py-1 rounded-lg">
+                                  {ex.duration}
+                                </div>
+                                {isSelected && (
+                                  <div className="absolute top-2.5 right-2.5 bg-[#00A896] text-white px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 shadow-md">
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>{t.selected}</span>
                                   </div>
                                 )}
                               </div>
 
-                              <div className="pt-2.5 border-t border-slate-100 flex items-baseline justify-between">
-                                <span className="text-xs text-slate-400 font-mono">{t.adultRate}</span>
-                                <span className="text-lg font-black text-slate-900 font-mono">
-                                  ${(ex.priceNum || 0).toLocaleString('es-AR')}{' '}
-                                  <span className="text-xs font-semibold text-slate-500">ARS</span>
-                                </span>
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                              <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                                <div className="space-y-1.5">
+                                  <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#00A896]">
+                                    {ex.category}
+                                  </span>
+                                  <h3 className="font-extrabold text-slate-900 text-base leading-snug line-clamp-2">
+                                    {ex.title}
+                                  </h3>
 
-                    <div className="flex justify-end pt-3 border-t border-slate-100">
-                      <button
-                        type="button"
-                        disabled={!selectedExcursion}
-                        onClick={() => goToStep(2)}
-                        className="px-8 py-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-[#00A896]/25 flex items-center gap-2 cursor-pointer active:scale-95"
-                      >
-                        <span>{t.selectExcursion}</span>
-                        <ArrowRight className="w-5 h-5" />
-                      </button>
+                                  {/* Tariff Policy Badges (Child / Senior / Free Infants) */}
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {exPricing.hasChildSpecial && (
+                                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                                        {t.children}:{' '}
+                                        {exPricing.childIsFree
+                                          ? t.freeLabel
+                                          : `$${exPricing.childPrice.toLocaleString('es-AR')}`}
+                                      </span>
+                                    )}
+                                    {exPricing.hasSeniorSpecial && (
+                                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                        {t.seniors}:{' '}
+                                        {exPricing.seniorIsFree
+                                          ? t.freeLabel
+                                          : `$${exPricing.seniorPrice.toLocaleString('es-AR')}`}
+                                      </span>
+                                    )}
+                                    {infantsCount > 0 && (
+                                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        {t.infants}: {t.freeLabel}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {nextDep && (
+                                    <div
+                                      className={`text-[11px] font-mono inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
+                                        nextHasEnoughSpots
+                                          ? 'text-emerald-700 bg-emerald-50'
+                                          : 'text-amber-800 bg-amber-50'
+                                      }`}
+                                    >
+                                      <Calendar className="w-3 h-3 shrink-0" />
+                                      <span>
+                                        {t.nextDeparture}: {nextDep.formattedDate} ({nextDep.availableSpots} lug.)
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="pt-2.5 border-t border-slate-100 flex items-end justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <span className="text-[11px] font-bold text-slate-600 block">
+                                      {t.totalForGroup} {totalGuests} pax
+                                    </span>
+                                    <span className="text-[10px] text-slate-400 font-mono block truncate">
+                                      {t.adultRate}: ${exPricing.adultPrice.toLocaleString('es-AR')}
+                                    </span>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <span className="text-lg font-black text-slate-900 font-mono block leading-none">
+                                      ${exPricing.groupSubtotal.toLocaleString('es-AR')}{' '}
+                                      <span className="text-[11px] font-semibold text-slate-500">ARS</span>
+                                    </span>
+                                    {exPricing.groupSavings > 0 && (
+                                      <span className="text-[10px] font-mono font-bold text-emerald-600 block mt-0.5">
+                                        -${exPricing.groupSavings.toLocaleString('es-AR')} tar. esp.
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex justify-end pt-3 border-t border-slate-100">
+                        <button
+                          type="button"
+                          disabled={!selectedExcursion}
+                          onClick={() => goToStep(2)}
+                          className="px-8 py-4 bg-[#00A896] hover:bg-[#028090] disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-[#00A896]/25 flex items-center gap-2 cursor-pointer active:scale-95"
+                        >
+                          <span>{t.selectExcursion}</span>
+                          <ArrowRight className="w-5 h-5" />
+                        </button>
+                      </div>
                     </div>
                   </motion.div>
                 )}
 
                 {/* --------------------------------------------------------- */}
-                {/* STEP 2: DATE, LIVE SHIFT CAPACITY & PASSENGERS            */}
+                {/* STEP 2: DATE, LIVE SHIFT CAPACITY & OPTIONAL PAX TWEAK    */}
                 {/* --------------------------------------------------------- */}
                 {kioskStep === 2 && selectedExcursion && (
                   <motion.div
@@ -1636,6 +1920,20 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       </h2>
                       <p className="text-xs sm:text-sm text-slate-500 mt-1">{t.step2Sub}</p>
                     </div>
+
+                    {/* Capacity Shortfall Alert (when selected shift has fewer spots than configured group) */}
+                    {hasCapacityShortfall && (
+                      <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex items-start gap-3 text-xs sm:text-sm">
+                        <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="font-bold">{t.slotCapacityWarning}</div>
+                          <div className="font-mono text-xs text-amber-800">
+                            Cupos disponibles: <strong>{maxSpotsForSlot}</strong> · Tu grupo:{' '}
+                            <strong>{totalGuests} pax</strong> ({paxSummaryShort})
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     {/* 14-day Touch Date Selector + Date Input */}
                     <div className="space-y-2.5">
@@ -1661,19 +1959,24 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
                         {next14Days.map((d) => {
                           const cap = getDayLiveCapacity(selectedExcursion, d.dateStr, bookings);
-                          const available =
+                          const openDay =
                             cap.isOperational &&
                             !cap.isBlocked &&
                             !cap.isPast &&
                             !cap.isAdvanceBlocked &&
                             !cap.isSoldOut &&
                             cap.availableSpots > 0;
+                          const fitsGroup =
+                            openDay &&
+                            cap.shiftsSummary.some(
+                              (s) => !s.isSoldOut && !s.isAdvanceBlocked && s.availableSpots >= totalGuests
+                            );
                           const isSelected = selectedDate === d.dateStr;
                           return (
                             <button
                               key={d.dateStr}
                               type="button"
-                              disabled={!available}
+                              disabled={!openDay}
                               onClick={() => {
                                 setSelectedDate(d.dateStr);
                                 setCapacityConflictMsg(null);
@@ -1681,8 +1984,10 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                               className={`p-2.5 rounded-2xl border-2 text-center transition-all flex flex-col items-center justify-center ${
                                 isSelected
                                   ? 'bg-[#00A896] text-white border-[#00A896] shadow-md'
-                                  : available
+                                  : fitsGroup
                                   ? 'bg-white border-slate-200 hover:border-[#00A896] text-slate-800 cursor-pointer active:scale-95'
+                                  : openDay
+                                  ? 'bg-amber-50/60 border-amber-200 hover:border-amber-400 text-amber-900 cursor-pointer'
                                   : 'bg-slate-50 border-slate-100 text-slate-300 cursor-not-allowed'
                               }`}
                             >
@@ -1691,11 +1996,13 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                               </span>
                               <span className="text-lg font-black leading-tight">{d.dayNum}</span>
                               <span className="text-[10px] uppercase opacity-75">{d.monthShort}</span>
-                              {available ? (
+                              {openDay ? (
                                 <span
                                   className={`mt-1 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full ${
                                     isSelected
                                       ? 'bg-white/20 text-white'
+                                      : !fitsGroup
+                                      ? 'bg-rose-100 text-rose-700'
                                       : cap.availableSpots <= 4
                                       ? 'bg-amber-100 text-amber-800'
                                       : 'bg-emerald-100 text-emerald-700'
@@ -1726,6 +2033,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           {(dayCapacity?.shiftsSummary || []).map((s) => {
                             const disabled = s.isSoldOut || s.isAdvanceBlocked;
+                            const insufficient = !disabled && s.availableSpots < totalGuests;
                             const isActive = activeShiftSummary?.shift.id === s.shift.id && !disabled;
                             return (
                               <button
@@ -1733,11 +2041,15 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                                 type="button"
                                 disabled={disabled}
                                 onClick={() => setSelectedShiftId(s.shift.id)}
-                                className={`p-4 rounded-2xl border-2 text-left transition-all flex items-center justify-between ${
+                                className={`p-4 rounded-2xl border-2 text-left transition-all flex items-center justify-between gap-2 ${
                                   isActive
-                                    ? 'bg-[#00A896]/10 border-[#00A896] ring-2 ring-[#00A896]/20'
+                                    ? insufficient
+                                      ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-300/40'
+                                      : 'bg-[#00A896]/10 border-[#00A896] ring-2 ring-[#00A896]/20'
                                     : disabled
                                     ? 'bg-slate-50 border-slate-200 opacity-50 cursor-not-allowed'
+                                    : insufficient
+                                    ? 'bg-amber-50/40 border-amber-200 hover:border-amber-300 cursor-pointer'
                                     : 'bg-white border-slate-200 hover:border-slate-300 cursor-pointer'
                                 }`}
                               >
@@ -1759,6 +2071,10 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                                     <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
                                       {t.advanceRequired}
                                     </span>
+                                  ) : insufficient ? (
+                                    <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-mono font-bold">
+                                      {s.availableSpots} lug. (necesitás {totalGuests})
+                                    </span>
                                   ) : (
                                     <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-mono font-bold">
                                       {s.availableSpots} {t.spotsLeft}
@@ -1772,91 +2088,114 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       )}
                     </div>
 
-                    {/* Large Touch Passenger Counters */}
-                    <div className="space-y-3 pt-2 border-t border-slate-100">
-                      <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                          <Users className="w-4 h-4 text-[#00A896]" />
-                          <span>{t.passengersTitle}</span>
-                        </label>
-                        {maxSpotsForSlot > 0 && (
-                          <span className="text-xs font-mono text-slate-500">
-                            {totalGuests} / {maxSpotsForSlot} max
-                          </span>
-                        )}
+                    {/* Compact Configured Group Bar + Expandable Quick Adjuster */}
+                    <div className="space-y-3 pt-3 border-t border-slate-100">
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-[#00A896]/15 text-[#00A896] flex items-center justify-center shrink-0">
+                            <Users className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-mono font-bold uppercase text-slate-400">
+                              {t.passengersTitle} ({totalGuests}
+                              {maxSpotsForSlot > 0 ? ` / ${maxSpotsForSlot} max` : ''})
+                            </div>
+                            <div className="text-xs font-bold text-slate-900 truncate">
+                              {paxSummaryShort}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowStep2PaxEditor((prev) => !prev)}
+                          className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:border-[#00A896] text-xs font-bold text-slate-700 cursor-pointer shrink-0"
+                        >
+                          {showStep2PaxEditor || hasCapacityShortfall ? t.cartHideDetails : t.adjustPaxInStep2}
+                        </button>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {[
-                          {
-                            label: t.adults,
-                            sub: `${t.adultsSub} · $${adultPrice.toLocaleString('es-AR')}`,
-                            count: adultsCount,
-                            min: 1,
-                            set: setAdultsCount
-                          },
-                          {
-                            label: t.children,
-                            sub: `${t.childrenSub} · $${childPrice.toLocaleString('es-AR')}`,
-                            count: childrenCount,
-                            min: 0,
-                            set: setChildrenCount
-                          },
-                          {
-                            label: t.seniors,
-                            sub: `${t.seniorsSub} · $${seniorPrice.toLocaleString('es-AR')}`,
-                            count: seniorsCount,
-                            min: 0,
-                            set: setSeniorsCount
-                          },
-                          {
-                            label: t.infants,
-                            sub: `${t.infantsSub} · ${t.freeLabel}`,
-                            count: infantsCount,
-                            min: 0,
-                            set: setInfantsCount
-                          }
-                        ].map((row) => {
-                          const canInc = maxSpotsForSlot > 0 && totalGuests < maxSpotsForSlot;
-                          const canDec = row.count > row.min;
-                          return (
-                            <div
-                              key={row.label}
-                              className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-bold text-slate-900 text-sm">{row.label}</div>
-                                <div className="text-[11px] font-mono text-slate-500 truncate">
-                                  {row.sub}
+                      {(showStep2PaxEditor || hasCapacityShortfall) && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {[
+                            {
+                              label: t.adults,
+                              sub: `${t.adultsSub} · $${adultPrice.toLocaleString('es-AR')}`,
+                              count: adultsCount,
+                              min: 1,
+                              set: setAdultsCount
+                            },
+                            {
+                              label: t.children,
+                              sub: `${selectedExcursion.childAgePolicy || t.childrenSub} · ${
+                                selectedPricing.childIsFree
+                                  ? t.freeLabel
+                                  : `$${childPrice.toLocaleString('es-AR')}`
+                              }`,
+                              count: childrenCount,
+                              min: 0,
+                              set: setChildrenCount
+                            },
+                            {
+                              label: t.seniors,
+                              sub: `${selectedExcursion.seniorPolicy || t.seniorsSub} · ${
+                                selectedPricing.seniorIsFree
+                                  ? t.freeLabel
+                                  : `$${seniorPrice.toLocaleString('es-AR')}`
+                              }`,
+                              count: seniorsCount,
+                              min: 0,
+                              set: setSeniorsCount
+                            },
+                            {
+                              label: t.infants,
+                              sub: `${selectedExcursion.infantAgePolicy || t.infantsSub} · ${t.freeBadge}`,
+                              count: infantsCount,
+                              min: 0,
+                              set: setInfantsCount
+                            }
+                          ].map((row) => {
+                            const maxCap = maxSpotsForSlot > 0 ? maxSpotsForSlot : maxStep1Guests;
+                            const canInc = totalGuests < maxCap;
+                            const canDec = row.count > row.min;
+                            return (
+                              <div
+                                key={row.label}
+                                className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-900 text-sm">{row.label}</div>
+                                  <div className="text-[11px] font-mono text-slate-500 truncate">
+                                    {row.sub}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={!canDec}
+                                    onClick={() => canDec && row.set(row.count - 1)}
+                                    className="w-11 h-11 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-30 flex items-center justify-center text-slate-800 cursor-pointer active:scale-95"
+                                  >
+                                    <Minus className="w-5 h-5" />
+                                  </button>
+                                  <span className="w-8 text-center font-mono font-black text-lg text-slate-900">
+                                    {row.count}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={!canInc}
+                                    onClick={() => canInc && row.set(row.count + 1)}
+                                    className="w-11 h-11 rounded-xl bg-[#00A896] hover:bg-[#028090] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer active:scale-95"
+                                  >
+                                    <Plus className="w-5 h-5" />
+                                  </button>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  disabled={!canDec}
-                                  onClick={() => canDec && row.set(row.count - 1)}
-                                  className="w-11 h-11 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-30 flex items-center justify-center text-slate-800 cursor-pointer active:scale-95"
-                                >
-                                  <Minus className="w-5 h-5" />
-                                </button>
-                                <span className="w-8 text-center font-mono font-black text-lg text-slate-900">
-                                  {row.count}
-                                </span>
-                                <button
-                                  type="button"
-                                  disabled={!canInc}
-                                  onClick={() => canInc && row.set(row.count + 1)}
-                                  className="w-11 h-11 rounded-xl bg-[#00A896] hover:bg-[#028090] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer active:scale-95"
-                                >
-                                  <Plus className="w-5 h-5" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                            );
+                          })}
+                        </div>
+                      )}
 
-                      {maxSpotsForSlot > 0 && totalGuests >= maxSpotsForSlot && (
+                      {maxSpotsForSlot > 0 && totalGuests === maxSpotsForSlot && (
                         <p className="text-xs text-amber-700 font-semibold">{t.maxCapacityReached}</p>
                       )}
                     </div>
@@ -2329,6 +2668,12 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">{t.paxLabel}:</span>
+                      <span className="font-bold text-slate-900 text-right truncate max-w-[180px]">
+                        {paxSummaryShort}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
                       <span className="text-slate-400">{t.pickupLabel}:</span>
                       <span className="font-medium text-slate-700 text-right truncate max-w-[170px]">
                         {leadPassenger.hotel.trim() || kioskConfig.locationName}
@@ -2350,20 +2695,34 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                           <div className="flex justify-between">
                             <span>
                               {childrenCount} × {t.children}
+                              {selectedPricing.hasChildSpecial && !selectedPricing.childIsFree
+                                ? ' (esp.)'
+                                : ''}
                             </span>
-                            <span>${(childrenCount * childPrice).toLocaleString('es-AR')}</span>
+                            <span className={selectedPricing.childIsFree ? 'text-emerald-600 font-bold' : ''}>
+                              {selectedPricing.childIsFree
+                                ? t.freeLabel
+                                : `$${(childrenCount * childPrice).toLocaleString('es-AR')}`}
+                            </span>
                           </div>
                         )}
                         {seniorsCount > 0 && (
                           <div className="flex justify-between">
                             <span>
                               {seniorsCount} × {t.seniors}
+                              {selectedPricing.hasSeniorSpecial && !selectedPricing.seniorIsFree
+                                ? ' (esp.)'
+                                : ''}
                             </span>
-                            <span>${(seniorsCount * seniorPrice).toLocaleString('es-AR')}</span>
+                            <span className={selectedPricing.seniorIsFree ? 'text-emerald-600 font-bold' : ''}>
+                              {selectedPricing.seniorIsFree
+                                ? t.freeLabel
+                                : `$${(seniorsCount * seniorPrice).toLocaleString('es-AR')}`}
+                            </span>
                           </div>
                         )}
                         {infantsCount > 0 && (
-                          <div className="flex justify-between text-slate-400">
+                          <div className="flex justify-between text-emerald-600 font-bold">
                             <span>
                               {infantsCount} × {t.infants}
                             </span>
@@ -2463,14 +2822,19 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                     )}
                   </div>
                   <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
-                    <span className="font-mono font-black text-sm text-[#00A896]">
-                      ${finalTotal.toLocaleString('es-AR')}{' '}
-                      <span className="text-[10px] text-slate-300 font-bold">ARS</span>
-                    </span>
-                    {selectedExcursion && (
-                      <span className="text-[10px] font-mono text-slate-400 truncate">
-                        · {selectedDate}
-                        {activeShiftSummary ? ` ${activeShiftSummary.shift.time}` : ''}
+                    {selectedExcursion ? (
+                      <>
+                        <span className="font-mono font-black text-sm text-[#00A896]">
+                          ${finalTotal.toLocaleString('es-AR')}{' '}
+                          <span className="text-[10px] text-slate-300 font-bold">ARS</span>
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400 truncate">
+                          · {paxSummaryShort}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[11px] font-mono font-bold text-[#00A896] truncate">
+                        {paxSummaryShort}
                       </span>
                     )}
                     <span className="text-[10px] font-bold text-slate-300 underline decoration-slate-500">
@@ -2571,6 +2935,12 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                     )}
 
                     <div className="space-y-2 font-mono text-xs text-slate-700">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">{t.paxLabel}:</span>
+                        <span className="font-bold text-slate-900 text-right">
+                          {paxSummaryShort}
+                        </span>
+                      </div>
                       <div className="flex justify-between gap-2">
                         <span className="text-slate-400">{t.dateShiftLabel}:</span>
                         <span className="font-bold text-slate-900 text-right">

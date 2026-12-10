@@ -103,6 +103,16 @@ export interface KioskDict {
   payNowShort: string;
   fullscreenEnter: string;
   fullscreenExit: string;
+  whoIsTravelingTitle: string;
+  whoIsTravelingSub: string;
+  childReducedBadge: string;
+  seniorSpecialBadge: string;
+  freeBadge: string;
+  standardRateTag: string;
+  totalForGroup: string;
+  notEnoughSpotsForGroup: string;
+  adjustPaxInStep2: string;
+  slotCapacityWarning: string;
 }
 
 export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
@@ -120,12 +130,12 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     offlineBannerSub: 'El pago online con tarjeta está pausado hasta recuperar señal. Si necesitás ayuda, acercate a recepción.',
     cancelRestart: 'Inicio',
     staff: 'Staff',
-    step1: '1. Excursión',
-    step2: '2. Fecha y Pax',
+    step1: '1. Pasajeros y Excursión',
+    step2: '2. Fecha y Horario',
     step3: '3. Tus Datos',
     step4: '4. Pago',
-    step1Title: '¿Qué excursión querés vivir en Bariloche?',
-    step1Sub: 'Tocá la experiencia que te interese para ver horarios y cupos en tiempo real.',
+    step1Title: 'Elegí tus pasajeros y la excursión',
+    step1Sub: 'Indicá quiénes viajan para ver al instante el precio real con tarifas de menores, jubilados e infantes gratis.',
     catAll: 'Todas',
     catLakes: 'Lagos & Barco',
     catMountain: 'Montaña & Nieve',
@@ -208,7 +218,17 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     cartStepOf: 'Paso',
     payNowShort: 'Pagar',
     fullscreenEnter: 'Pantalla completa',
-    fullscreenExit: 'Salir pantalla completa'
+    fullscreenExit: 'Salir pantalla completa',
+    whoIsTravelingTitle: '¿Cuántos y quiénes viajan?',
+    whoIsTravelingSub: 'Algunos tipos de pasajero tienen tarifa reducida y los infantes viajan sin cargo.',
+    childReducedBadge: 'Tarifa diferencial',
+    seniorSpecialBadge: 'Tarifa especial',
+    freeBadge: 'GRATIS · $0',
+    standardRateTag: 'Tarifa general',
+    totalForGroup: 'Total para',
+    notEnoughSpotsForGroup: 'Faltan lugares para tu grupo',
+    adjustPaxInStep2: 'Modificar pasajeros',
+    slotCapacityWarning: 'Este turno tiene menos cupos disponibles que tu grupo. Elegí otro horario/fecha o ajustá los pasajeros.'
   },
   pt: {
     brandSub: 'GRUPO VISIÓN BARILOCHE · AGÊNCIA OFICIAL 12044',
@@ -224,12 +244,12 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     offlineBannerSub: 'O pagamento online com cartão está pausado. Se precisar de ajuda, procure a recepção.',
     cancelRestart: 'Início',
     staff: 'Staff',
-    step1: '1. Passeio',
-    step2: '2. Data e Pax',
+    step1: '1. Passageiros e Passeio',
+    step2: '2. Data e Horário',
     step3: '3. Seus Dados',
     step4: '4. Pagamento',
-    step1Title: 'Qual passeio você quer fazer em Bariloche?',
-    step1Sub: 'Toque no passeio desejado para ver horários e vagas em tempo real.',
+    step1Title: 'Escolha os passageiros e o passeio',
+    step1Sub: 'Informe quem vai viajar para ver na hora o valor real com tarifas para crianças, idosos e bebês grátis.',
     catAll: 'Todos',
     catLakes: 'Lagos & Barco',
     catMountain: 'Montanha & Neve',
@@ -312,7 +332,17 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     cartStepOf: 'Etapa',
     payNowShort: 'Pagar',
     fullscreenEnter: 'Tela cheia',
-    fullscreenExit: 'Sair da tela cheia'
+    fullscreenExit: 'Sair da tela cheia',
+    whoIsTravelingTitle: 'Quantos e quem vai viajar?',
+    whoIsTravelingSub: 'Alguns tipos de passageiro têm tarifa diferenciada e bebês viajam grátis.',
+    childReducedBadge: 'Tarifa reduzida',
+    seniorSpecialBadge: 'Tarifa especial',
+    freeBadge: 'GRÁTIS · $0',
+    standardRateTag: 'Tarifa geral',
+    totalForGroup: 'Total para',
+    notEnoughSpotsForGroup: 'Vagas insuficientes para seu grupo',
+    adjustPaxInStep2: 'Alterar passageiros',
+    slotCapacityWarning: 'Este horário tem menos vagas do que seu grupo. Escolha outro horário/data ou ajuste os passageiros.'
   },
   en: {
     brandSub: 'GRUPO VISIÓN BARILOCHE · OFFICIAL EVT 12044',
@@ -328,12 +358,12 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     offlineBannerSub: 'Online card payments are paused until signal returns. Please ask the front desk if you need assistance.',
     cancelRestart: 'Home',
     staff: 'Staff',
-    step1: '1. Tour',
-    step2: '2. Date & Guests',
+    step1: '1. Guests & Tour',
+    step2: '2. Date & Time',
     step3: '3. Your Details',
     step4: '4. Payment',
-    step1Title: 'Which Bariloche experience would you like to book?',
-    step1Sub: 'Tap any tour to view live departure times and available seats.',
+    step1Title: 'Select your guests & Bariloche tour',
+    step1Sub: 'Set who is traveling first to see live group totals including child/senior rates & free infants.',
     catAll: 'All Tours',
     catLakes: 'Lakes & Boat',
     catMountain: 'Mountain & Snow',
@@ -416,6 +446,16 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     cartStepOf: 'Step',
     payNowShort: 'Pay',
     fullscreenEnter: 'Fullscreen',
-    fullscreenExit: 'Exit fullscreen'
+    fullscreenExit: 'Exit fullscreen',
+    whoIsTravelingTitle: 'Who is traveling?',
+    whoIsTravelingSub: 'Some guest types get reduced fares and infants travel free of charge.',
+    childReducedBadge: 'Reduced fare',
+    seniorSpecialBadge: 'Special fare',
+    freeBadge: 'FREE · $0',
+    standardRateTag: 'Standard fare',
+    totalForGroup: 'Total for',
+    notEnoughSpotsForGroup: 'Not enough seats for group',
+    adjustPaxInStep2: 'Edit guests',
+    slotCapacityWarning: 'This departure has fewer seats than your group. Pick another time/date or adjust your guest count.'
   }
 };
