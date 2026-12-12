@@ -48,6 +48,13 @@ const SITE_CONTENT_FILE = path.join(DATA_DIR, 'site-content.json');
 const DEFAULT_SITE_CONTENT_FILE = path.join(__dirname, 'defaultSiteContent.json');
 const BOOKINGS_FILE = path.join(DATA_DIR, 'bookings.json');
 const DEFAULT_BOOKINGS_FILE = path.join(__dirname, 'defaultBookings.json');
+const KIOSK_PINS_FILE = path.join(DATA_DIR, 'kiosk-pins.json');
+const DEFAULT_KIOSK_PINS = {
+  'thomas@grupovision.tur.ar': '1234',
+  'asesor@grupovision.tur.ar': '1234',
+  'luis@grupovision.tur.ar': '1234',
+  'santiago@grupovision.tur.ar': '1234'
+};
 const PUBLIC_EXCURSIONS_DIR = path.resolve(__dirname, '../public/images/excursiones');
 const DIST_DIR = path.resolve(__dirname, '../dist');
 
@@ -90,8 +97,28 @@ function initializeDataFiles() {
       fs.writeFileSync(BOOKINGS_FILE, JSON.stringify([], null, 2));
     }
   }
+
+  if (!fs.existsSync(KIOSK_PINS_FILE)) {
+    fs.writeFileSync(KIOSK_PINS_FILE, JSON.stringify(DEFAULT_KIOSK_PINS, null, 2), 'utf8');
+  }
 }
 initializeDataFiles();
+
+function getKioskPins() {
+  try {
+    const raw = fs.readFileSync(KIOSK_PINS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return { ...DEFAULT_KIOSK_PINS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+  } catch {
+    return { ...DEFAULT_KIOSK_PINS };
+  }
+}
+
+function saveKioskPins(pinsMap) {
+  const tempPath = `${KIOSK_PINS_FILE}.tmp`;
+  fs.writeFileSync(tempPath, JSON.stringify(pinsMap, null, 2), 'utf8');
+  fs.renameSync(tempPath, KIOSK_PINS_FILE);
+}
 
 // Helper to read excursions
 function getExcursions() {
@@ -181,6 +208,42 @@ const upload = multer({
 app.get('/api/health', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, timestamp: Date.now() });
+});
+
+// ==========================================
+// KIOSK STAFF PINS API (Per-User Assigned / Reset by Admin)
+// ==========================================
+app.get('/api/kiosk-pins', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json(getKioskPins());
+  } catch (err) {
+    res.status(500).json({ error: 'Error al obtener PINs de kiosco' });
+  }
+});
+
+app.put('/api/kiosk-pins/:email', (req, res) => {
+  try {
+    const emailKey = decodeURIComponent(String(req.params.email || '')).trim().toLowerCase();
+    const cleanPin = String(req.body?.pin ?? '').replace(/\D/g, '');
+    if (!emailKey) {
+      return res.status(400).json({ error: 'Email de usuario inválido' });
+    }
+    if (!/^\d{4}$/.test(cleanPin)) {
+      return res.status(400).json({ error: 'El PIN debe tener exactamente 4 dígitos numéricos' });
+    }
+    const pins = getKioskPins();
+    pins[emailKey] = cleanPin;
+    // Keep legacy test alias in sync with primary advisor account
+    if (emailKey === 'thomas@grupovision.tur.ar') {
+      pins['asesor@grupovision.tur.ar'] = cleanPin;
+    }
+    saveKioskPins(pins);
+    res.json({ ok: true, email: emailKey, pin: cleanPin, pins });
+  } catch (err) {
+    console.error('[Server] Error saving kiosk PIN:', err);
+    res.status(500).json({ error: 'Error al guardar PIN de kiosco' });
+  }
 });
 
 // ==========================================

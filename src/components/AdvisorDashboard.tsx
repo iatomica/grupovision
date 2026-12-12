@@ -27,6 +27,9 @@ import {
   ChevronDown,
   CalendarDays,
   CreditCard,
+  Lock,
+  Delete,
+  Home,
   WifiOff,
   Maximize2,
   Minimize2,
@@ -222,6 +225,9 @@ interface AdvisorDashboardProps {
   onPaywayBookingConfirmed?: (confirmedBooking: Booking) => void;
   onOpenTicketDetails: (booking: Booking) => void;
   currentUserName?: string;
+  assignedKioskPin?: string;
+  onRefreshKioskPins?: () => void;
+  onGoToHomeSite?: () => void;
   onLogout?: () => void;
   onRefreshCatalog?: () => void;
 }
@@ -233,6 +239,9 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   onPaywayBookingConfirmed,
   onOpenTicketDetails,
   currentUserName = 'Asesor Comercial',
+  assignedKioskPin = '1234',
+  onRefreshKioskPins,
+  onGoToHomeSite,
   onLogout,
   onRefreshCatalog
 }) => {
@@ -770,13 +779,78 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   const [successCountdown, setSuccessCountdown] = useState<number>(40);
 
   // =========================================================================
-  // ADVISOR / STAFF CONSOLE (DIRECT ACCESS VIA LOGGED-IN ASESOR ROLE)
+  // SECRET 10s LOGO LONG-PRESS + ASSIGNED PIN-PROTECTED STAFF CONSOLE
   // =========================================================================
+  const LOGO_HOLD_DURATION_MS = 10000;
+  const [logoHoldProgress, setLogoHoldProgress] = useState<number>(0);
+  const logoHoldIntervalRef = useRef<number | null>(null);
+  const logoHoldStartRef = useRef<number>(0);
+
+  const [isPinModalOpen, setIsPinModalOpen] = useState(false);
+  const [pinEntry, setPinEntry] = useState('');
+  const [pinError, setPinError] = useState(false);
   const [isStaffDrawerOpen, setIsStaffDrawerOpen] = useState(false);
   const [staffTab, setStaffTab] = useState<'config' | 'discount' | 'history'>('config');
   const [historySearch, setHistorySearch] = useState('');
   const [configDraft, setConfigDraft] = useState<KioskConfig>(kioskConfig);
   const [configSavedFlash, setConfigSavedFlash] = useState(false);
+
+  const effectiveKioskPin = /^\d{4}$/.test(assignedKioskPin || '') ? assignedKioskPin : '1234';
+
+  const cancelLogoHold = useCallback(() => {
+    if (logoHoldIntervalRef.current) {
+      window.clearInterval(logoHoldIntervalRef.current);
+      logoHoldIntervalRef.current = null;
+    }
+    setLogoHoldProgress(0);
+  }, []);
+
+  const startLogoHold = useCallback(
+    (e: React.PointerEvent) => {
+      e.stopPropagation();
+      cancelLogoHold();
+      logoHoldStartRef.current = Date.now();
+      logoHoldIntervalRef.current = window.setInterval(() => {
+        const elapsed = Date.now() - logoHoldStartRef.current;
+        const pct = Math.min(100, (elapsed / LOGO_HOLD_DURATION_MS) * 100);
+        setLogoHoldProgress(pct);
+        if (elapsed >= LOGO_HOLD_DURATION_MS) {
+          cancelLogoHold();
+          onRefreshKioskPins?.();
+          setPinEntry('');
+          setPinError(false);
+          setIsPinModalOpen(true);
+        }
+      }, 80);
+    },
+    [cancelLogoHold, onRefreshKioskPins]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (logoHoldIntervalRef.current) {
+        window.clearInterval(logoHoldIntervalRef.current);
+      }
+    };
+  }, []);
+
+  const handlePinDigit = (digit: string) => {
+    if (pinEntry.length >= 4) return;
+    const next = pinEntry + digit;
+    setPinEntry(next);
+    setPinError(false);
+    if (next.length === 4) {
+      if (next === effectiveKioskPin) {
+        setIsPinModalOpen(false);
+        setPinEntry('');
+        setConfigDraft(kioskConfig);
+        setIsStaffDrawerOpen(true);
+      } else {
+        setPinError(true);
+        window.setTimeout(() => setPinEntry(''), 550);
+      }
+    }
+  };
 
   // Auto-lock Staff Drawer after 60s of inactivity
   const staffIdleRef = useRef<number | null>(null);
@@ -811,6 +885,9 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     setIsPaywayProcessing(false);
     setShowIdleWarning(false);
     setIdleCountdown(20);
+    setIsPinModalOpen(false);
+    setPinEntry('');
+    setPinError(false);
     setIsStaffDrawerOpen(false);
     setIsMobileCartOpen(false);
     setShowStep2PaxEditor(false);
@@ -1079,11 +1156,6 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   // =========================================================================
   // ADVISOR CONSOLE CONFIG HANDLER
   // =========================================================================
-  const openStaffConsole = () => {
-    setConfigDraft(kioskConfig);
-    setIsStaffDrawerOpen(true);
-  };
-
   const handleSaveStaffConfig = () => {
     const cleanLoc = configDraft.locationName.trim() || DEFAULT_KIOSK_CONFIG.locationName;
     const updated: KioskConfig = {
@@ -1231,9 +1303,43 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="relative z-10 flex items-center justify-between px-5 sm:px-8 py-5"
           >
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-[#00A896] text-white font-black text-lg flex items-center justify-center shadow-lg shadow-[#00A896]/30">
-                GV
+            {/* Brand Logo (Secret 10s long-press opens Staff PIN Modal) */}
+            <div
+              onPointerDown={startLogoHold}
+              onPointerUp={cancelLogoHold}
+              onPointerLeave={cancelLogoHold}
+              onPointerCancel={cancelLogoHold}
+              onContextMenu={(e) => e.preventDefault()}
+              className="flex items-center gap-3 touch-none select-none cursor-default"
+            >
+              <div className="relative w-11 h-11 rounded-2xl bg-[#00A896] text-white font-black text-lg flex items-center justify-center shadow-lg shadow-[#00A896]/30">
+                <span>GV</span>
+                {logoHoldProgress >= 12 && (
+                  <svg
+                    className="absolute -inset-1.5 w-14 h-14 -rotate-90 pointer-events-none"
+                    viewBox="0 0 48 48"
+                  >
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r="21"
+                      fill="none"
+                      stroke="rgba(255,255,255,0.22)"
+                      strokeWidth="3"
+                    />
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r="21"
+                      fill="none"
+                      stroke="#34d399"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeDasharray={131.95}
+                      strokeDashoffset={131.95 * (1 - logoHoldProgress / 100)}
+                    />
+                  </svg>
+                )}
               </div>
               <div>
                 <div className="text-white font-black text-base sm:text-lg tracking-tight leading-none">
@@ -1258,31 +1364,18 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                 {nowClock}
               </span>
 
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                className={`px-3 py-2.5 rounded-xl backdrop-blur-md border cursor-pointer flex items-center gap-1.5 text-xs font-bold transition-all active:scale-95 ${
-                  isFullscreen
-                    ? 'bg-[#00A896]/25 border-[#00A896]/50 text-emerald-200 hover:bg-[#00A896]/35'
-                    : 'bg-white/10 hover:bg-white/20 text-white border-white/15'
-                }`}
-                title={isFullscreen ? t.fullscreenExit : t.fullscreenEnter}
-              >
-                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                <span className="hidden md:inline">
-                  {isFullscreen ? t.fullscreenExit : t.fullscreenEnter}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={openStaffConsole}
-                className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white backdrop-blur-md border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                title={t.staff}
-              >
-                <Settings className="w-3.5 h-3.5 text-[#00A896]" />
-                <span>{t.staff}</span>
-              </button>
+              {/* Visible ONLY when NOT in fullscreen; disappears once fullscreen is active */}
+              {!isFullscreen && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white backdrop-blur-md border border-white/15 cursor-pointer flex items-center gap-1.5 text-xs font-bold transition-all active:scale-95"
+                  title={t.fullscreenEnter}
+                >
+                  <Maximize2 className="w-4 h-4" />
+                  <span className="hidden md:inline">{t.fullscreenEnter}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1363,10 +1456,43 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
           {/* Sticky Kiosk Top Bar */}
           <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 px-3 sm:px-6 py-2.5 sm:py-3 pt-safe shadow-md">
             <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-              {/* Brand & Location */}
-              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#00A896] text-white font-black text-sm sm:text-base flex items-center justify-center shrink-0">
-                  GV
+              {/* Brand & Location (Secret 10s long-press opens Staff PIN Modal) */}
+              <div
+                onPointerDown={startLogoHold}
+                onPointerUp={cancelLogoHold}
+                onPointerLeave={cancelLogoHold}
+                onPointerCancel={cancelLogoHold}
+                onContextMenu={(e) => e.preventDefault()}
+                className="flex items-center gap-2.5 sm:gap-3 min-w-0 touch-none select-none cursor-default"
+              >
+                <div className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#00A896] text-white font-black text-sm sm:text-base flex items-center justify-center shrink-0">
+                  <span>GV</span>
+                  {logoHoldProgress >= 12 && (
+                    <svg
+                      className="absolute -inset-1 w-11 h-11 sm:w-12 sm:h-12 -rotate-90 pointer-events-none"
+                      viewBox="0 0 48 48"
+                    >
+                      <circle
+                        cx="24"
+                        cy="24"
+                        r="21"
+                        fill="none"
+                        stroke="rgba(255,255,255,0.22)"
+                        strokeWidth="3"
+                      />
+                      <circle
+                        cx="24"
+                        cy="24"
+                        r="21"
+                        fill="none"
+                        stroke="#34d399"
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeDasharray={131.95}
+                        strokeDashoffset={131.95 * (1 - logoHoldProgress / 100)}
+                      />
+                    </svg>
+                  )}
                 </div>
                 <div className="min-w-0">
                   <div className="font-black text-sm sm:text-base tracking-tight leading-none">
@@ -1379,7 +1505,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                 </div>
               </div>
 
-              {/* Right Controls: Offline alert (only if down), Lang, Fullscreen, Cancel/Home, Staff Config */}
+              {/* Right Controls: Offline alert (only if down), Lang, Fullscreen (only if not FS), Cancel/Home */}
               <div className="flex items-center gap-1.5 sm:gap-2">
                 {!isOnline && (
                   <span className="hidden md:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-mono font-bold items-center gap-1.5 border bg-rose-500/25 text-rose-200 border-rose-400/40 animate-pulse">
@@ -1406,19 +1532,17 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                   ))}
                 </div>
 
-                {/* Fullscreen / Immersive Toggle */}
-                <button
-                  type="button"
-                  onClick={toggleFullscreen}
-                  className={`p-2 sm:p-2.5 rounded-xl border cursor-pointer active:scale-95 transition-all ${
-                    isFullscreen
-                      ? 'bg-[#00A896]/20 border-[#00A896]/40 text-emerald-300 hover:bg-[#00A896]/30'
-                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700'
-                  }`}
-                  title={isFullscreen ? t.fullscreenExit : t.fullscreenEnter}
-                >
-                  {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                </button>
+                {/* Visible ONLY when NOT in fullscreen; exit lives inside secret Staff modal */}
+                {!isFullscreen && (
+                  <button
+                    type="button"
+                    onClick={toggleFullscreen}
+                    className="p-2 sm:p-2.5 rounded-xl border bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700 cursor-pointer active:scale-95 transition-all"
+                    title={t.fullscreenEnter}
+                  >
+                    <Maximize2 className="w-4 h-4" />
+                  </button>
+                )}
 
                 {/* Home / Reset Button */}
                 <button
@@ -1428,16 +1552,6 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span className="hidden xs:inline sm:inline">{t.cancelRestart}</span>
-                </button>
-
-                {/* Direct Advisor Config / Panel button (authenticated by asesor login) */}
-                <button
-                  type="button"
-                  onClick={openStaffConsole}
-                  className="p-2 sm:p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
-                  title={t.staff}
-                >
-                  <Settings className="w-4 h-4 text-[#00A896]" />
                 </button>
               </div>
             </div>
@@ -3145,6 +3259,100 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
       </AnimatePresence>
 
       {/* ================================================================= */}
+      {/* SECRET STAFF PIN KEYPAD MODAL (TRIGGERED BY 10s LOGO HOLD)        */}
+      {/* ================================================================= */}
+      <AnimatePresence>
+        {isPinModalOpen && (
+          <div
+            onClick={() => setIsPinModalOpen(false)}
+            className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm"
+          >
+            <motion.div
+              onClick={(e) => e.stopPropagation()}
+              initial={{ opacity: 0, scale: 0.94 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.94 }}
+              className="bg-white rounded-3xl max-w-xs w-full p-6 shadow-2xl space-y-5 text-center"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-mono font-bold uppercase text-slate-500 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[#00A896]" />
+                  Acceso Staff · PIN
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsPinModalOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="text-[11px] text-slate-500 -mt-2">
+                Ingresá el PIN asignado a <strong className="text-slate-800">{currentUserName}</strong>
+              </div>
+
+              {/* 4 PIN dots */}
+              <div className="flex items-center justify-center gap-3 py-1">
+                {[0, 1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className={`w-4 h-4 rounded-full transition-all ${
+                      pinError
+                        ? 'bg-rose-500 scale-110'
+                        : i < pinEntry.length
+                        ? 'bg-[#00A896] scale-110'
+                        : 'bg-slate-200'
+                    }`}
+                  />
+                ))}
+              </div>
+              {pinError && (
+                <div className="text-[11px] font-bold text-rose-600 -mt-2 leading-snug">
+                  PIN incorrecto. Si lo olvidaste, pedí un reset al Administrador.
+                </div>
+              )}
+
+              {/* Tactile 0-9 Keypad */}
+              <div className="grid grid-cols-3 gap-2.5">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => handlePinDigit(d)}
+                    className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
+                  >
+                    {d}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setPinEntry('')}
+                  className="h-14 rounded-2xl bg-slate-50 hover:bg-slate-100 text-slate-500 font-bold text-xs cursor-pointer"
+                >
+                  Limpiar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePinDigit('0')}
+                  className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPinEntry((prev) => prev.slice(0, -1))}
+                  className="h-14 rounded-2xl bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+                >
+                  <Delete className="w-5 h-5" />
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ================================================================= */}
       {/* ADVISOR / STAFF CONSOLE MODAL                                     */}
       {/* ================================================================= */}
       <AnimatePresence>
@@ -3162,23 +3370,50 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
               className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
             >
               {/* Staff Header */}
-              <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="px-5 sm:px-6 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-9 h-9 rounded-xl bg-[#00A896]/20 text-[#00A896] flex items-center justify-center">
                     <Settings className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="font-black text-base">Consola Asesor · Modo Kiosco</h3>
+                    <h3 className="font-black text-base">Consola Staff · Modo Kiosco</h3>
                     <p className="text-[11px] font-mono text-slate-400">
                       Asesor: {currentUserName} · WakeLock: {wakeLockActive ? 'Activo' : 'N/D'}
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isFullscreen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        exitFullscreen();
+                      }}
+                      className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5" />
+                      <span>Salir Pantalla Completa</span>
+                    </button>
+                  )}
+                  {onGoToHomeSite && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isFullscreen) exitFullscreen();
+                        setIsStaffDrawerOpen(false);
+                        onGoToHomeSite();
+                      }}
+                      className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Home className="w-3.5 h-3.5" />
+                      <span>Ir al Sitio Web</span>
+                    </button>
+                  )}
                   {onLogout && (
                     <button
                       type="button"
                       onClick={() => {
+                        if (isFullscreen) exitFullscreen();
                         setIsStaffDrawerOpen(false);
                         onLogout();
                       }}

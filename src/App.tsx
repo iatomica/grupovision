@@ -79,6 +79,14 @@ import {
 import { loadExcursions, saveExcursions, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
 import { JiraTicketModal, Booking, TicketComment } from './components/JiraTicketModal';
 import { loadBookings, fetchBookingsAsync, saveBookingAsync, deleteBookingAsync } from './utils/bookingsStorage';
+import {
+  DEFAULT_KIOSK_PIN,
+  KioskPinsMap,
+  loadKioskPinsLocal,
+  fetchKioskPinsAsync,
+  updateUserKioskPinAsync,
+  getEffectiveKioskPin
+} from './utils/kioskPinsStorage';
 import { DeleteBookingConfirmModal } from './components/DeleteBookingConfirmModal';
 import { NotificationsModal, UserNotification } from './components/NotificationsModal';
 import { TravelerUser, INITIAL_TRAVELERS } from './data/usersData';
@@ -535,6 +543,40 @@ export default function App() {
   };
 
   const [staffList, setStaffList] = useState<StaffMember[]>(INITIAL_STAFF);
+  const [kioskPins, setKioskPins] = useState<KioskPinsMap>(() => loadKioskPinsLocal());
+  const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({});
+  const [pinSavedEmail, setPinSavedEmail] = useState<string | null>(null);
+
+  const refreshKioskPinsFromServer = useCallback(async () => {
+    const remotePins = await fetchKioskPinsAsync();
+    setKioskPins(remotePins);
+  }, []);
+
+  useEffect(() => {
+    refreshKioskPinsFromServer();
+  }, [refreshKioskPinsFromServer]);
+
+  const handleAdminAssignKioskPin = async (staffEmail: string, staffName: string, nextPin: string) => {
+    const cleanPin = nextPin.replace(/\D/g, '').slice(0, 4);
+    if (!/^\d{4}$/.test(cleanPin)) return;
+    const updated = await updateUserKioskPinAsync(staffEmail, cleanPin);
+    setKioskPins(updated);
+    setPinDrafts(prev => ({ ...prev, [staffEmail.toLowerCase()]: '' }));
+    setPinSavedEmail(staffEmail.toLowerCase());
+    window.setTimeout(() => {
+      setPinSavedEmail(prev => (prev === staffEmail.toLowerCase() ? null : prev));
+    }, 2500);
+    setActivityLogs(prev => [
+      {
+        id: `log-${Date.now().toString().slice(-4)}`,
+        user: userName || 'Administrador General',
+        action: `Actualizó/reseteó el PIN de Kiosco de ${staffName} (${staffEmail})`,
+        timestamp: 'Justo ahora',
+        type: 'system'
+      },
+      ...prev
+    ]);
+  };
   const [selectedTicket, setSelectedTicket] = useState<Booking | null>(null);
   const [editingBooking, setEditingBooking] = useState<Booking | null>(null);
   const [ticketToDelete, setTicketToDelete] = useState<Booking | null>(null);
@@ -1276,11 +1318,20 @@ export default function App() {
             {userRole ? (
               <button
                 onClick={() => setCurrentView(userRole === 'admin' ? 'admin-board' : userRole === 'asesor' ? 'advisor-board' : 'traveler-board')}
-                className="inline-flex items-center gap-1.5 bg-[#00A896] hover:bg-[#028090] text-white font-bold text-[11px] sm:text-xs px-2.5 py-1.5 sm:px-4 sm:py-2.5 rounded-xl transition-all shadow-md shadow-[#00A896]/20 shrink-0"
+                className="inline-flex items-center gap-1.5 bg-[#00A896] hover:bg-[#028090] text-white font-bold text-[11px] sm:text-xs px-2.5 py-1.5 sm:px-4 sm:py-2.5 rounded-xl transition-all shadow-md shadow-[#00A896]/20 shrink-0 cursor-pointer"
               >
-                <Sliders className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                <span className="hidden xs:inline sm:inline">{t.nav.panel} {userRole === 'admin' ? 'Operativo' : userRole === 'asesor' ? 'Asesor' : 'VIP'}</span>
-                <span className="xs:hidden sm:hidden">Panel</span>
+                {userRole === 'asesor' ? (
+                  <>
+                    <Compass className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span>Ir a Kiosco</span>
+                  </>
+                ) : (
+                  <>
+                    <Sliders className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span className="hidden xs:inline sm:inline">{t.nav.panel} {userRole === 'admin' ? 'Operativo' : 'VIP'}</span>
+                    <span className="xs:hidden sm:hidden">Panel</span>
+                  </>
+                )}
               </button>
             ) : (
               <button
@@ -1381,6 +1432,16 @@ export default function App() {
               <span>{t.nav.offices}</span>
               <Building2 className="w-4 h-4 text-[#00A896]" />
             </button>
+            {userRole === 'asesor' && (
+              <button
+                type="button"
+                onClick={() => { setCurrentView('advisor-board'); setIsMobileMenuOpen(false); }}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+              >
+                <Compass className="w-4 h-4" />
+                <span>Ir a Kiosco</span>
+              </button>
+            )}
             <a 
               href="https://wa.me/5492944235278?text=Hola!%20Deseo%20consultar%20por%20excursiones%20en%20Bariloche" 
               target="_blank" 
@@ -1940,7 +2001,19 @@ export default function App() {
                       onClick={() => {
                         setUserRole('asesor');
                         setUserName('Thomas González');
-                        setUserEmail('asesor@grupovision.tur.ar');
+                        setUserEmail('thomas@grupovision.tur.ar');
+                        saveSession({
+                          id: 'usr-asesor-02',
+                          username: 'asesor',
+                          email: 'thomas@grupovision.tur.ar',
+                          name: 'Thomas González',
+                          role: 'asesor',
+                          roleLabel: 'Asesor Comercial Senior',
+                          defaultView: 'advisor-board',
+                          branch: 'Operativa de Montaña',
+                          avatar: 'TG',
+                          description: 'Acceso Kiosco Asesor'
+                        });
                         setCurrentView('advisor-board');
                       }}
                       className="p-2.5 rounded-xl bg-[#00A896]/10 hover:bg-[#00A896]/20 border border-[#00A896]/30 text-teal-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs"
@@ -2330,10 +2403,16 @@ export default function App() {
                         <th className="p-4 text-center">Asignar Flota</th>
                         <th className="p-4 text-center">Modificar Tarifas</th>
                         <th className="p-4 text-center">Exportar Reportes</th>
+                        <th className="p-4">PIN Kiosco Staff</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {staffList.map(staff => (
+                      {staffList.map(staff => {
+                        const emailKey = staff.email.toLowerCase();
+                        const currentPin = getEffectiveKioskPin(staff.email, kioskPins);
+                        const draftVal = pinDrafts[emailKey] ?? '';
+                        const isSaved = pinSavedEmail === emailKey;
+                        return (
                         <tr key={staff.id} className="hover:bg-slate-50/80 transition-colors">
                           <td className="p-4 font-bold text-slate-900">
                             <div>{staff.name}</div>
@@ -2355,8 +2434,49 @@ export default function App() {
                           <td className="p-4 text-center">
                             <input type="checkbox" checked={staff.canExportReports} onChange={() => togglePermission(staff.id, 'canExportReports')} className="accent-[#00A896] w-4 h-4 cursor-pointer" />
                           </td>
+                          <td className="p-4">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 font-mono font-black text-slate-800 text-[11px]">
+                                PIN: {currentPin}
+                              </span>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={draftVal}
+                                onChange={(e) =>
+                                  setPinDrafts(prev => ({
+                                    ...prev,
+                                    [emailKey]: e.target.value.replace(/\D/g, '').slice(0, 4)
+                                  }))
+                                }
+                                placeholder="Nuevo"
+                                className="w-16 px-2 py-1 rounded-lg border border-slate-300 bg-white font-mono font-bold text-[11px] text-slate-900 text-center focus:outline-none focus:border-[#00A896]"
+                              />
+                              <button
+                                type="button"
+                                disabled={draftVal.length !== 4}
+                                onClick={() => handleAdminAssignKioskPin(staff.email, staff.name, draftVal)}
+                                className="px-2.5 py-1 rounded-lg bg-[#00A896] hover:bg-[#028090] disabled:opacity-35 text-white font-bold text-[11px] cursor-pointer"
+                              >
+                                Asignar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleAdminAssignKioskPin(staff.email, staff.name, DEFAULT_KIOSK_PIN)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
+                                title={`Resetear PIN a ${DEFAULT_KIOSK_PIN}`}
+                              >
+                                Reset ({DEFAULT_KIOSK_PIN})
+                              </button>
+                              {isSaved && (
+                                <span className="text-[10px] font-bold text-emerald-600">✓ Guardado</span>
+                              )}
+                            </div>
+                          </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -2391,8 +2511,14 @@ export default function App() {
               onPaywayBookingConfirmed={handlePaywayBookingConfirmed}
               onOpenTicketDetails={(b) => setSelectedTicket(b)}
               currentUserName={userName || 'Asesor Comercial'}
+              assignedKioskPin={getEffectiveKioskPin(userEmail, kioskPins)}
+              onRefreshKioskPins={refreshKioskPinsFromServer}
+              onGoToHomeSite={() => setCurrentView('landing')}
               onLogout={handleLogout}
-              onRefreshCatalog={refreshCatalogFromServer}
+              onRefreshCatalog={() => {
+                refreshCatalogFromServer();
+                refreshKioskPinsFromServer();
+              }}
             />
           </KioskErrorBoundary>
         </section>

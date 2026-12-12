@@ -422,83 +422,6 @@ export const KioskExcursionModal: React.FC<KioskExcursionModalProps> = ({
 
             {/* MAIN CONTENT BODY */}
             <div className="p-4 sm:p-6 md:p-7 space-y-6">
-              {/* ========================================================= */}
-              {/* INTERACTIVE PASSENGER & PRICE CONFIGURATOR INSIDE MODAL   */}
-              {/* ========================================================= */}
-              <div className="p-4 sm:p-5 rounded-3xl bg-slate-900 text-white space-y-4 shadow-md border border-slate-800">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
-                      <Users className="w-4 h-4 text-[#00A896]" />
-                      <span>{t.modalTariffsTitle}</span>
-                    </h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5">{t.whoIsTravelingSub}</p>
-                  </div>
-                  <span className="px-3 py-1 rounded-full bg-[#00A896]/20 border border-[#00A896]/40 text-emerald-300 font-mono text-xs font-bold shrink-0">
-                    {totalGuests} pax
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {paxRows.map((row) => {
-                    const canInc = totalGuests < maxGuests;
-                    const canDec = row.count > row.min;
-                    const active = row.count > 0;
-                    return (
-                      <div
-                        key={row.field}
-                        className={`p-3 rounded-2xl border flex items-center justify-between gap-2 transition-all ${
-                          active
-                            ? 'bg-white/10 border-[#00A896]/60'
-                            : 'bg-white/5 border-white/10'
-                        }`}
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-extrabold text-white text-sm leading-tight">
-                              {row.label}
-                            </span>
-                            {active && (
-                              <span className="text-[10px] font-mono font-bold text-[#00A896]">
-                                ({row.lineTotal})
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-slate-400 truncate">{row.policy}</div>
-                          <span
-                            className={`inline-block text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${row.badgeClass}`}
-                          >
-                            {row.unitLabel}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={!canDec}
-                            onClick={() => canDec && onUpdatePax(row.field, row.count - 1)}
-                            className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-25 border border-white/15 flex items-center justify-center text-white cursor-pointer active:scale-95"
-                          >
-                            <Minus className="w-4 h-4" />
-                          </button>
-                          <span className="w-7 text-center font-mono font-black text-base text-white">
-                            {row.count}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={!canInc}
-                            onClick={() => canInc && onUpdatePax(row.field, row.count + 1)}
-                            className="w-10 h-10 rounded-xl bg-[#00A896] hover:bg-[#02c39a] disabled:opacity-25 flex items-center justify-center text-white cursor-pointer active:scale-95"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
               {/* QUICK FACTS STRIP */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-2.5">
@@ -701,6 +624,83 @@ export const KioskExcursionModal: React.FC<KioskExcursionModalProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* ========================================================= */}
+              {/* INTERACTIVE PASSENGER & PRICE CONFIGURATOR (BOTTOM)       */}
+              {/* ========================================================= */}
+              <div className="p-4 sm:p-5 rounded-3xl bg-slate-900 text-white space-y-4 shadow-md border border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
+                      <Users className="w-4 h-4 text-[#00A896]" />
+                      <span>{t.modalTariffsTitle}</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">{t.whoIsTravelingSub}</p>
+                  </div>
+                  <span className="px-3 py-1 rounded-full bg-[#00A896]/20 border border-[#00A896]/40 text-emerald-300 font-mono text-xs font-bold shrink-0">
+                    {totalGuests} pax
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {paxRows.map((row) => {
+                    const canInc = totalGuests < maxGuests;
+                    const canDec = row.count > row.min;
+                    const active = row.count > 0;
+                    return (
+                      <div
+                        key={row.field}
+                        className={`p-3 rounded-2xl border flex items-center justify-between gap-2 transition-all ${
+                          active
+                            ? 'bg-white/10 border-[#00A896]/60'
+                            : 'bg-white/5 border-white/10'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-extrabold text-white text-sm leading-tight">
+                              {row.label}
+                            </span>
+                            {active && (
+                              <span className="text-[10px] font-mono font-bold text-[#00A896]">
+                                ({row.lineTotal})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">{row.policy}</div>
+                          <span
+                            className={`inline-block text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${row.badgeClass}`}
+                          >
+                            {row.unitLabel}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={!canDec}
+                            onClick={() => canDec && onUpdatePax(row.field, row.count - 1)}
+                            className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-25 border border-white/15 flex items-center justify-center text-white cursor-pointer active:scale-95"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <span className="w-7 text-center font-mono font-black text-base text-white">
+                            {row.count}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!canInc}
+                            onClick={() => canInc && onUpdatePax(row.field, row.count + 1)}
+                            className="w-10 h-10 rounded-xl bg-[#00A896] hover:bg-[#02c39a] disabled:opacity-25 flex items-center justify-center text-white cursor-pointer active:scale-95"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
 
