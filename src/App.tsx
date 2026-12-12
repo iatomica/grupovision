@@ -1925,39 +1925,6 @@ export default function App() {
               </div>
             </form>
 
-            {/* Quick Demo Access Shortcuts */}
-            <div className="pt-2 space-y-2 border-t border-slate-100">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block text-center font-bold">
-                Accesos directos de prueba rápida
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUserRole('asesor');
-                    setUserName('Thomas González');
-                    setUserEmail('asesor@grupovision.tur.ar');
-                    setCurrentView('advisor-board');
-                  }}
-                  className="p-2.5 rounded-xl bg-[#00A896]/10 hover:bg-[#00A896]/20 border border-[#00A896]/30 text-teal-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs"
-                >
-                  🍔 Rol Asesor (Kiosco POS)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUserRole('admin');
-                    setUserName('Luis González');
-                    setUserEmail('admin@grupovision.tur.ar');
-                    setCurrentView('admin-board');
-                  }}
-                  className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs"
-                >
-                  ⚙️ Rol Admin General
-                </button>
-              </div>
-            </div>
-
             {/* Pie de navegación */}
             <div className="pt-4 border-t border-slate-100 text-center">
               <button 
