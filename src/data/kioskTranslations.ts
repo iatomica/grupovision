@@ -130,6 +130,9 @@ export interface KioskDict {
   modalBookNowCta: string;
   modalTariffsTitle: string;
   modalClose: string;
+  modalPrevTour: string;
+  modalNextTour: string;
+  modalTourCounterOf: string;
 }
 
 export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
@@ -261,8 +264,11 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     modalAddToCart: 'Agregar a mi reserva',
     modalInCart: 'Ya en tu reserva',
     modalBookNowCta: 'Elegir fecha y horario',
-    modalTariffsTitle: 'Tarifas para tu grupo',
-    modalClose: 'Cerrar'
+    modalTariffsTitle: 'Pasajeros y tarifas para tu grupo',
+    modalClose: 'Cerrar',
+    modalPrevTour: 'Anterior',
+    modalNextTour: 'Siguiente',
+    modalTourCounterOf: 'de'
   },
   pt: {
     brandSub: 'GRUPO VISIÓN BARILOCHE · AGÊNCIA OFICIAL 12044',
@@ -392,8 +398,11 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     modalAddToCart: 'Adicionar à reserva',
     modalInCart: 'Já na sua reserva',
     modalBookNowCta: 'Escolher data e horário',
-    modalTariffsTitle: 'Tarifas para o seu grupo',
-    modalClose: 'Fechar'
+    modalTariffsTitle: 'Passageiros e tarifas para seu grupo',
+    modalClose: 'Fechar',
+    modalPrevTour: 'Anterior',
+    modalNextTour: 'Próximo',
+    modalTourCounterOf: 'de'
   },
   en: {
     brandSub: 'GRUPO VISIÓN BARILOCHE · OFFICIAL EVT 12044',
@@ -523,7 +532,10 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     modalAddToCart: 'Add to booking',
     modalInCart: 'In your booking',
     modalBookNowCta: 'Pick date & time',
-    modalTariffsTitle: 'Rates for your group',
-    modalClose: 'Close'
+    modalTariffsTitle: 'Guests & rates for your group',
+    modalClose: 'Close',
+    modalPrevTour: 'Previous',
+    modalNextTour: 'Next',
+    modalTourCounterOf: 'of'
   }
 };
