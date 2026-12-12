@@ -40,13 +40,16 @@ import {
   ShoppingBag,
   Smartphone,
   Download,
-  Share
+  Share,
+  Camera,
+  Eye
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { TravelerUser } from '../data/usersData';
 import { Booking } from './JiraTicketModal';
 import { Excursion } from '../data/excursionsData';
 import { PaywayPaymentModal } from './PaywayPaymentModal';
+import { KioskExcursionModal } from './KioskExcursionModal';
 import {
   getDayLiveCapacity,
   getNextAvailableDeparture
@@ -55,7 +58,8 @@ import { KIOSK_TRANSLATIONS, KioskLang } from '../data/kioskTranslations';
 import {
   getExcursionPrice,
   getExcursionChildPrice,
-  getExcursionSeniorPrice
+  getExcursionSeniorPrice,
+  getExcursionContent
 } from '../data/translations';
 
 interface PaxCounts {
@@ -561,10 +565,11 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   }, [checkHealth]);
 
   // =========================================================================
-  // STEP 1: EXCURSION SELECTION
+  // STEP 1: EXCURSION SELECTION & EXPLORATION MODAL
   // =========================================================================
   const [categoryFilter, setCategoryFilter] = useState<string>('TODAS');
   const [selectedExcursion, setSelectedExcursion] = useState<Excursion | null>(null);
+  const [exploringExcursion, setExploringExcursion] = useState<Excursion | null>(null);
 
   const filteredExcursions = useMemo(() => {
     if (categoryFilter === 'TODAS') return displayExcursions;
@@ -809,6 +814,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     setIsStaffDrawerOpen(false);
     setIsMobileCartOpen(false);
     setShowStep2PaxEditor(false);
+    setExploringExcursion(null);
     setLastCreatedTicket(null);
     setCapacityConflictMsg(null);
     setKioskStep(1);
@@ -1725,6 +1731,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                         {filteredExcursions.map((ex) => {
                           const isSelected = selectedExcursion?.id === ex.id;
                           const nextDep = getNextAvailableDeparture(ex, bookings);
+                          const exContent = getExcursionContent(ex, kioskLang);
                           const exPricing = computeExcursionGroupPricing(ex, kioskLang, {
                             adults: adultsCount,
                             children: childrenCount,
@@ -1734,22 +1741,25 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                           const nextHasEnoughSpots = nextDep
                             ? nextDep.availableSpots >= totalGuests
                             : false;
+                          const uniquePhotoCount = [ex.image, ...(ex.gallery || [])].filter(
+                            (u, idx, arr) => Boolean(u && u.trim()) && arr.indexOf(u) === idx
+                          ).length;
 
                           return (
                             <button
                               key={ex.id}
                               type="button"
-                              onClick={() => handleSelectExcursion(ex)}
+                              onClick={() => setExploringExcursion(ex)}
                               className={`rounded-3xl border-2 text-left overflow-hidden transition-all flex flex-col justify-between group cursor-pointer active:scale-[0.99] ${
                                 isSelected
                                   ? 'border-[#00A896] ring-4 ring-[#00A896]/20 bg-[#00A896]/5 shadow-lg'
-                                  : 'border-slate-200 hover:border-slate-300 bg-white shadow-xs'
+                                  : 'border-slate-200 hover:border-[#00A896]/60 bg-white shadow-xs hover:shadow-md'
                               }`}
                             >
-                              <div className="relative h-40 w-full overflow-hidden bg-slate-100">
+                              <div className="relative h-44 w-full overflow-hidden bg-slate-100">
                                 <img
                                   src={ex.image}
-                                  alt={ex.title}
+                                  alt={exContent.title}
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                   onError={(e) => {
                                     (e.target as HTMLImageElement).src =
@@ -1765,6 +1775,20 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                                     <span>{t.selected}</span>
                                   </div>
                                 )}
+                                <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+                                  {uniquePhotoCount > 1 && (
+                                    <span className="bg-slate-950/75 backdrop-blur-xs text-white text-[10px] font-mono font-bold px-2 py-1 rounded-lg inline-flex items-center gap-1 border border-white/15">
+                                      <Camera className="w-3 h-3 text-[#00A896]" />
+                                      <span>
+                                        {uniquePhotoCount} {t.photosLabel}
+                                      </span>
+                                    </span>
+                                  )}
+                                  <span className="bg-white/95 text-slate-900 text-[10px] font-bold px-2.5 py-1 rounded-lg inline-flex items-center gap-1 shadow-sm group-hover:bg-[#00A896] group-hover:text-white transition-colors">
+                                    <Eye className="w-3 h-3" />
+                                    <span>{t.exploreTourCta}</span>
+                                  </span>
+                                </div>
                               </div>
 
                               <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
@@ -1773,8 +1797,11 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                                     {ex.category}
                                   </span>
                                   <h3 className="font-extrabold text-slate-900 text-base leading-snug line-clamp-2">
-                                    {ex.title}
+                                    {exContent.title}
                                   </h3>
+                                  <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">
+                                    {exContent.description}
+                                  </p>
 
                                   {/* Tariff Policy Badges (Child / Senior / Free Infants) */}
                                   <div className="flex flex-wrap gap-1 pt-0.5">
@@ -2580,11 +2607,15 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                 {/* Cart Scrollable Body */}
                 <div className="p-5 space-y-4 overflow-y-auto flex-1">
                   {selectedExcursion ? (
-                    <div className="h-28 w-full rounded-2xl overflow-hidden border border-slate-200 relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setExploringExcursion(selectedExcursion)}
+                      className="h-28 w-full rounded-2xl overflow-hidden border border-slate-200 relative shrink-0 text-left group cursor-pointer"
+                    >
                       <img
                         src={selectedExcursion.image}
                         alt={selectedExcursion.title}
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         onError={(e) => {
                           (e.target as HTMLImageElement).src =
                             '/images/excursiones/circuito-chico.webp';
@@ -2598,7 +2629,11 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                           {selectedExcursion.title}
                         </span>
                       </div>
-                    </div>
+                      <span className="absolute top-2 right-2 px-2 py-1 rounded-lg bg-slate-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 backdrop-blur-xs border border-white/15">
+                        <Eye className="w-3 h-3 text-[#00A896]" />
+                        <span>{t.exploreTourCta}</span>
+                      </span>
+                    </button>
                   ) : (
                     <div className="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center space-y-1.5">
                       <Compass className="w-6 h-6 text-[#00A896] mx-auto opacity-75" />
@@ -2864,7 +2899,14 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                   {/* Sheet Body */}
                   <div className="p-5 overflow-y-auto space-y-4">
                     {selectedExcursion ? (
-                      <div className="h-28 w-full rounded-2xl overflow-hidden border border-slate-200 relative">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMobileCartOpen(false);
+                          setExploringExcursion(selectedExcursion);
+                        }}
+                        className="h-28 w-full rounded-2xl overflow-hidden border border-slate-200 relative text-left cursor-pointer"
+                      >
                         <img
                           src={selectedExcursion.image}
                           alt={selectedExcursion.title}
@@ -2882,7 +2924,11 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                             {selectedExcursion.title}
                           </span>
                         </div>
-                      </div>
+                        <span className="absolute top-2 right-2 px-2 py-1 rounded-lg bg-slate-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 backdrop-blur-xs border border-white/15">
+                          <Eye className="w-3 h-3 text-[#00A896]" />
+                          <span>{t.exploreTourCta}</span>
+                        </span>
+                      </button>
                     ) : (
                       <div className="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs font-semibold text-slate-500">
                         {t.cartEmptyPrompt}
@@ -3634,6 +3680,50 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
           </div>
         )}
       </AnimatePresence>
+
+      {/* ================================================================= */}
+      {/* EXCURSION EXPLORATION MODAL (GALLERY + DETAILS + ADD TO BOOKING)  */}
+      {/* ================================================================= */}
+      {exploringExcursion && (() => {
+        const modalPricing = computeExcursionGroupPricing(exploringExcursion, kioskLang, {
+          adults: adultsCount,
+          children: childrenCount,
+          seniors: seniorsCount,
+          infants: infantsCount
+        });
+        const modalNextDep = getNextAvailableDeparture(exploringExcursion, bookings);
+        return (
+          <KioskExcursionModal
+            excursion={exploringExcursion}
+            lang={kioskLang}
+            t={t}
+            isSelectedInCart={selectedExcursion?.id === exploringExcursion.id}
+            pax={{
+              adults: adultsCount,
+              children: childrenCount,
+              seniors: seniorsCount,
+              infants: infantsCount
+            }}
+            pricing={modalPricing}
+            nextDepartureLabel={
+              modalNextDep
+                ? `${t.nextDeparture}: ${modalNextDep.formattedDate} (${modalNextDep.availableSpots} lug.)`
+                : null
+            }
+            nextDepartureFitsGroup={modalNextDep ? modalNextDep.availableSpots >= totalGuests : true}
+            onClose={() => setExploringExcursion(null)}
+            onAddToCart={(ex) => {
+              handleSelectExcursion(ex);
+              setExploringExcursion(null);
+            }}
+            onAddAndProceed={(ex) => {
+              handleSelectExcursion(ex);
+              setExploringExcursion(null);
+              goToStep(2);
+            }}
+          />
+        );
+      })()}
 
       {/* FULLSCREEN STATUS TOAST */}
       <AnimatePresence>

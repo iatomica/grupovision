@@ -113,6 +113,23 @@ export interface KioskDict {
   notEnoughSpotsForGroup: string;
   adjustPaxInStep2: string;
   slotCapacityWarning: string;
+  exploreTourCta: string;
+  photosLabel: string;
+  modalAboutTitle: string;
+  modalHighlightsTitle: string;
+  modalIncludesTitle: string;
+  modalNotIncludesTitle: string;
+  modalAdditionalInfoTitle: string;
+  modalFaqTitle: string;
+  modalDuration: string;
+  modalDifficulty: string;
+  modalDeparture: string;
+  modalRecommendedFor: string;
+  modalAddToCart: string;
+  modalInCart: string;
+  modalBookNowCta: string;
+  modalTariffsTitle: string;
+  modalClose: string;
 }
 
 export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
@@ -228,7 +245,24 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     totalForGroup: 'Total para',
     notEnoughSpotsForGroup: 'Faltan lugares para tu grupo',
     adjustPaxInStep2: 'Modificar pasajeros',
-    slotCapacityWarning: 'Este turno tiene menos cupos disponibles que tu grupo. Elegí otro horario/fecha o ajustá los pasajeros.'
+    slotCapacityWarning: 'Este turno tiene menos cupos disponibles que tu grupo. Elegí otro horario/fecha o ajustá los pasajeros.',
+    exploreTourCta: 'Ver fotos e info',
+    photosLabel: 'fotos',
+    modalAboutTitle: 'Sobre esta experiencia',
+    modalHighlightsTitle: 'Puntos destacados',
+    modalIncludesTitle: '¿Qué incluye?',
+    modalNotIncludesTitle: 'No incluye',
+    modalAdditionalInfoTitle: 'Itinerario e información útil',
+    modalFaqTitle: 'Preguntas frecuentes',
+    modalDuration: 'Duración',
+    modalDifficulty: 'Dificultad',
+    modalDeparture: 'Salida habitual',
+    modalRecommendedFor: 'Ideal para',
+    modalAddToCart: 'Agregar a mi reserva',
+    modalInCart: 'Ya en tu reserva',
+    modalBookNowCta: 'Elegir fecha y horario',
+    modalTariffsTitle: 'Tarifas para tu grupo',
+    modalClose: 'Cerrar'
   },
   pt: {
     brandSub: 'GRUPO VISIÓN BARILOCHE · AGÊNCIA OFICIAL 12044',
@@ -342,7 +376,24 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     totalForGroup: 'Total para',
     notEnoughSpotsForGroup: 'Vagas insuficientes para seu grupo',
     adjustPaxInStep2: 'Alterar passageiros',
-    slotCapacityWarning: 'Este horário tem menos vagas do que seu grupo. Escolha outro horário/data ou ajuste os passageiros.'
+    slotCapacityWarning: 'Este horário tem menos vagas do que seu grupo. Escolha outro horário/data ou ajuste os passageiros.',
+    exploreTourCta: 'Ver fotos e info',
+    photosLabel: 'fotos',
+    modalAboutTitle: 'Sobre esta experiência',
+    modalHighlightsTitle: 'Destaques do passeio',
+    modalIncludesTitle: 'O que está incluído?',
+    modalNotIncludesTitle: 'Não inclui',
+    modalAdditionalInfoTitle: 'Roteiro e informações úteis',
+    modalFaqTitle: 'Perguntas frequentes',
+    modalDuration: 'Duração',
+    modalDifficulty: 'Dificuldade',
+    modalDeparture: 'Saída habitual',
+    modalRecommendedFor: 'Recomendado para',
+    modalAddToCart: 'Adicionar à reserva',
+    modalInCart: 'Já na sua reserva',
+    modalBookNowCta: 'Escolher data e horário',
+    modalTariffsTitle: 'Tarifas para o seu grupo',
+    modalClose: 'Fechar'
   },
   en: {
     brandSub: 'GRUPO VISIÓN BARILOCHE · OFFICIAL EVT 12044',
@@ -456,6 +507,23 @@ export const KIOSK_TRANSLATIONS: Record<KioskLang, KioskDict> = {
     totalForGroup: 'Total for',
     notEnoughSpotsForGroup: 'Not enough seats for group',
     adjustPaxInStep2: 'Edit guests',
-    slotCapacityWarning: 'This departure has fewer seats than your group. Pick another time/date or adjust your guest count.'
+    slotCapacityWarning: 'This departure has fewer seats than your group. Pick another time/date or adjust your guest count.',
+    exploreTourCta: 'Explore photos & info',
+    photosLabel: 'photos',
+    modalAboutTitle: 'About this experience',
+    modalHighlightsTitle: 'Tour highlights',
+    modalIncludesTitle: 'What is included?',
+    modalNotIncludesTitle: 'Not included',
+    modalAdditionalInfoTitle: 'Itinerary & useful info',
+    modalFaqTitle: 'Frequently asked questions',
+    modalDuration: 'Duration',
+    modalDifficulty: 'Difficulty',
+    modalDeparture: 'Typical departure',
+    modalRecommendedFor: 'Recommended for',
+    modalAddToCart: 'Add to booking',
+    modalInCart: 'In your booking',
+    modalBookNowCta: 'Pick date & time',
+    modalTariffsTitle: 'Rates for your group',
+    modalClose: 'Close'
   }
 };
