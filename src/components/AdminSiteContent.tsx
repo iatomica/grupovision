@@ -5,8 +5,6 @@ import {
   CheckCircle, 
   Sparkles, 
   Award, 
-  Car, 
-  ShieldCheck, 
   Building2, 
   MessageCircle, 
   Image as ImageIcon,
@@ -93,17 +91,6 @@ export const AdminSiteContent: React.FC<AdminSiteContentProps> = ({
       ...prev,
       exclusive: { ...prev.exclusive, ...updates }
     }));
-  };
-
-  const updateMetric = (index: number, field: 'value' | 'label', val: string) => {
-    setFormData(prev => {
-      const metrics = [...prev.about.fleetMetrics];
-      metrics[index] = { ...metrics[index], [field]: val };
-      return {
-        ...prev,
-        about: { ...prev.about, fleetMetrics: metrics }
-      };
-    });
   };
 
   const updateSuggestions = (updates: Partial<TopSuggestionsSectionData>) => {
@@ -428,115 +415,6 @@ export const AdminSiteContent: React.FC<AdminSiteContentProps> = ({
                 </p>
               </div>
             </div>
-          </div>
-
-          {/* Cards Grid Editors */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
-            
-            {/* Card 1: Flota Propia */}
-            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
-              <div className="flex items-center gap-2 text-slate-900 font-extrabold text-sm border-b border-slate-200 pb-2">
-                <Car className="w-4 h-4 text-cyan-600" />
-                <span>Tarjeta 1: Flota Propia & Unidades</span>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Título de Tarjeta</label>
-                <input
-                  type="text"
-                  value={formData.about.fleetTitle}
-                  onChange={e => updateAbout({ fleetTitle: e.target.value })}
-                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-[#00A896]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Descripción de la Flota</label>
-                <textarea
-                  rows={2}
-                  value={formData.about.fleetDescription}
-                  onChange={e => updateAbout({ fleetDescription: e.target.value })}
-                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-[#00A896]"
-                />
-              </div>
-
-              {/* 3 Metrics */}
-              <div className="space-y-2 pt-2 border-t border-slate-200">
-                <label className="block text-[11px] font-mono font-bold uppercase text-slate-500">
-                  3 Indicadores Numéricos (Métricas):
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {formData.about.fleetMetrics.map((m, idx) => (
-                    <div key={idx} className="p-2 rounded-xl bg-white border border-slate-200 space-y-1">
-                      <input
-                        type="text"
-                        value={m.value}
-                        onChange={e => updateMetric(idx, 'value', e.target.value)}
-                        placeholder="Ej: 15+"
-                        className="w-full px-1.5 py-1 text-center font-black text-cyan-600 text-sm border-b border-slate-100 focus:outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={m.label}
-                        onChange={e => updateMetric(idx, 'label', e.target.value)}
-                        placeholder="Etiqueta"
-                        className="w-full px-1.5 py-0.5 text-center text-[10px] font-mono text-slate-500 focus:outline-none"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Card 2: Guías Profesionales */}
-            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
-              <div className="flex items-center gap-2 text-slate-900 font-extrabold text-sm border-b border-slate-200 pb-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>Tarjeta 2: Guías Profesionales & Certificación</span>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Título de Tarjeta</label>
-                <input
-                  type="text"
-                  value={formData.about.guidesTitle}
-                  onChange={e => updateAbout({ guidesTitle: e.target.value })}
-                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-[#00A896]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Descripción de los Guías</label>
-                <textarea
-                  rows={2}
-                  value={formData.about.guidesDescription}
-                  onChange={e => updateAbout({ guidesDescription: e.target.value })}
-                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-[#00A896]"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Distintivo / Certificación</label>
-                  <input
-                    type="text"
-                    value={formData.about.guidesBadgeTitle}
-                    onChange={e => updateAbout({ guidesBadgeTitle: e.target.value })}
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-[#00A896]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Detalle Certificación</label>
-                  <input
-                    type="text"
-                    value={formData.about.guidesBadgeDesc}
-                    onChange={e => updateAbout({ guidesBadgeDesc: e.target.value })}
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-[#00A896]"
-                  />
-                </div>
-              </div>
-            </div>
-
           </div>
 
         </div>
