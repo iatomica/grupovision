@@ -1,4 +1,5 @@
 import { Excursion, EXCURSIONS_DATA, normalizeExcursion } from '../data/excursionsData';
+import { getAuthHeaders } from '../data/authUsers';
 
 const STORAGE_KEY = 'grupovision_excursions_catalog_v3';
 
@@ -42,7 +43,7 @@ export function loadExcursions(): Excursion[] {
  */
 export async function fetchExcursionsAsync(): Promise<Excursion[]> {
   try {
-    const res = await fetch('/api/excursions');
+    const res = await fetch('/api/excursions', { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -58,23 +59,111 @@ export async function fetchExcursionsAsync(): Promise<Excursion[]> {
 }
 
 /**
+ * Guarda o actualiza UNA sola excursión en el backend (POST /api/excursions)
+ * evitando sobrescribir el resto del catálogo por estados viejos en localStorage.
+ */
+export async function saveSingleExcursion(excursion: Excursion, nextCatalog?: Excursion[]): Promise<boolean> {
+  if (nextCatalog) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextCatalog));
+    } catch (err) {
+      console.warn('[ExcursionsStorage] Error actualizando localStorage:', err);
+    }
+  }
+
+  try {
+    const res = await fetch('/api/excursions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(excursion)
+    });
+    if (!res.ok) {
+      console.error('[ExcursionsStorage] Backend rechazó POST /api/excursions:', res.status);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.error('[ExcursionsStorage] Error persistiendo excursión en backend:', error);
+    return false;
+  }
+}
+
+/**
+ * Reordena el catálogo enviando únicamente los IDs en el orden deseado (PATCH /api/excursions/reorder).
+ * No sobrescribe precios ni fotos en el servidor.
+ */
+export async function reorderExcursionsAsync(orderedIds: string[]): Promise<Excursion[] | null> {
+  try {
+    const res = await fetch('/api/excursions/reorder', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ orderedIds })
+    });
+    if (!res.ok) {
+      console.error('[ExcursionsStorage] Backend rechazó PATCH /api/excursions/reorder:', res.status);
+      return null;
+    }
+    const data = await res.json();
+    if (Array.isArray(data.excursions) && data.excursions.length > 0) {
+      const normalized = data.excursions.map(normalizeExcursion);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      return normalized;
+    }
+    return null;
+  } catch (error) {
+    console.error('[ExcursionsStorage] Error reordenando excursiones:', error);
+    return null;
+  }
+}
+
+/**
+ * Elimina UNA sola excursión del backend (DELETE /api/excursions/:id).
+ */
+export async function deleteSingleExcursion(id: string, nextCatalog?: Excursion[]): Promise<boolean> {
+  if (nextCatalog) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextCatalog));
+    } catch (err) {
+      console.warn('[ExcursionsStorage] Error actualizando localStorage:', err);
+    }
+  }
+
+  try {
+    const res = await fetch(`/api/excursions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) {
+      console.error('[ExcursionsStorage] Backend rechazó DELETE /api/excursions:', res.status);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.error('[ExcursionsStorage] Error eliminando excursión en backend:', error);
+    return false;
+  }
+}
+
+/**
  * Guarda el catálogo completo de excursiones en localStorage y sincroniza con el backend persistente.
  */
-export async function saveExcursions(excursions: Excursion[]): Promise<void> {
+export async function saveExcursions(excursions: Excursion[]): Promise<boolean> {
   try {
-    // 1. Guardado inmediato en localStorage para respuesta instantánea en UI
     localStorage.setItem(STORAGE_KEY, JSON.stringify(excursions));
 
-    // 2. Persistencia en backend /api/excursions
-    fetch('/api/excursions', {
+    const res = await fetch('/api/excursions', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(excursions)
-    }).catch(err => {
-      console.warn('[ExcursionsStorage] Falló sincronización con backend persistente:', err);
     });
+    if (!res.ok) {
+      console.error('[ExcursionsStorage] Backend rechazó PUT /api/excursions:', res.status);
+      return false;
+    }
+    return true;
   } catch (error) {
     console.error('[ExcursionsStorage] Error al guardar en storage:', error);
+    return false;
   }
 }
 
@@ -83,7 +172,10 @@ export async function saveExcursions(excursions: Excursion[]): Promise<void> {
  */
 export async function resetExcursionsToDefault(): Promise<Excursion[]> {
   try {
-    const res = await fetch('/api/excursions/reset', { method: 'POST' });
+    const res = await fetch('/api/excursions/reset', {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.excursions) {
@@ -108,7 +200,7 @@ export async function resetExcursionsToDefault(): Promise<Excursion[]> {
  */
 export async function fetchMediaLibrary(): Promise<MediaItem[]> {
   try {
-    const res = await fetch('/api/media');
+    const res = await fetch('/api/media', { cache: 'no-store' });
     if (res.ok) {
       return await res.json();
     }
@@ -130,6 +222,7 @@ export async function uploadMediaImage(file: File, folder?: string): Promise<Med
 
   const res = await fetch('/api/media/upload', {
     method: 'POST',
+    headers: getAuthHeaders(),
     body: formData
   });
 
@@ -148,7 +241,8 @@ export async function uploadMediaImage(file: File, folder?: string): Promise<Med
 export async function deleteMediaImage(filename: string): Promise<boolean> {
   try {
     const res = await fetch(`/api/media/${encodeURIComponent(filename)}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: getAuthHeaders()
     });
     return res.ok;
   } catch (err) {

@@ -2,7 +2,6 @@ import React from 'react';
 import { 
   Award, 
   ShieldCheck, 
-  Car, 
   Building2, 
   MapPin, 
   Phone, 
@@ -30,18 +29,6 @@ export const Footer: React.FC<FooterProps> = ({
       desc: 'Líderes en turismo receptivo y corporativo en Bariloche'
     },
     { 
-      icon: ShieldCheck, 
-      label: 'LEGAJO OFICIAL', 
-      title: 'EVT N° 12044',
-      desc: 'Empresa habilitada por el Ministerio de Turismo de la Nación'
-    },
-    { 
-      icon: Car, 
-      label: 'FLOTA PROPIA', 
-      title: 'Vans & Minibuses',
-      desc: 'Unidades modernas equipadas para cordillera y nieve'
-    },
-    { 
       icon: Building2, 
       label: 'OFICINAS', 
       title: 'San Martín 398 (Casa Central)',
@@ -54,9 +41,9 @@ export const Footer: React.FC<FooterProps> = ({
       <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-16">
         
         {/* ========================================================================= */}
-        {/* TOP BLOCK: 4 TRUST CARDS (TRAYECTORIA, LEGAJO, FLOTA, OFICINAS) */}
+        {/* TOP BLOCK: TRUST CARDS (TRAYECTORIA, OFICINAS) */}
         {/* ========================================================================= */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {trustFeatures.map((item, idx) => (
             <div 
               key={idx}

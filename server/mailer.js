@@ -462,7 +462,10 @@ export function sendOperationEmailsAsync(booking, onComplete = null) {
   });
 }
 
-export function registerMailerRoutes(app, { getBookings, saveBookings }) {
+export function registerMailerRoutes(app, { getBookings, saveBookings, requireAuth }) {
+  const authStaff = typeof requireAuth === 'function'
+    ? requireAuth(['admin', 'operador', 'asesor'])
+    : (_req, _res, next) => next();
   // 1. Mailer health diagnostic (no secrets exposed)
   app.get('/api/mail/health', (req, res) => {
     const status = getMailerStatus();
@@ -474,7 +477,7 @@ export function registerMailerRoutes(app, { getBookings, saveBookings }) {
   });
 
   // 2. Resend voucher email for an existing booking (from Admin/Advisor Ticket Modal)
-  app.post('/api/bookings/:id/resend-voucher', async (req, res) => {
+  app.post('/api/bookings/:id/resend-voucher', authStaff, async (req, res) => {
     try {
       const { id } = req.params;
       const overrideEmail = req.body?.email ? String(req.body.email).trim() : null;
@@ -515,7 +518,7 @@ export function registerMailerRoutes(app, { getBookings, saveBookings }) {
   });
 
   // 3. Test email endpoint (sends a test message to MAIL_ADMIN_TO or provided email)
-  app.post('/api/mail/test', async (req, res) => {
+  app.post('/api/mail/test', authStaff, async (req, res) => {
     const cfg = getMailerConfig();
     if (!cfg.enabled) {
       return res.status(503).json({

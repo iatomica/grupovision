@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MediaItem, fetchMediaLibrary, uploadMediaImage, deleteMediaImage } from '../utils/excursionsStorage';
+import { getAuthHeaders } from '../data/authUsers';
 
 export const MEDIA_FOLDERS = [
   { id: 'Todas', name: 'Todas las Fotos', isGroup: false },
@@ -168,7 +169,7 @@ export const MediaLibraryModal: React.FC<MediaLibraryModalProps> = ({
     try {
       const res = await fetch(`/api/media/${encodeURIComponent(item.id)}/folder`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ folder: newFolder })
       });
       if (res.ok) {

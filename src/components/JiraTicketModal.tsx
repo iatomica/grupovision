@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { uploadBookingAttachment, deleteBookingAttachment } from '../utils/bookingsStorage';
+import { getAuthHeaders } from '../data/authUsers';
 import { 
   X, 
   MessageSquare, 
@@ -132,7 +134,9 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
   const [activeTab, setActiveTab] = useState<'details' | 'comments' | 'attachments'>('details');
   const [newCommentText, setNewCommentText] = useState('');
   const [selectedMentions, setSelectedMentions] = useState<string[]>([]);
-  const [newAttachmentName, setNewAttachmentName] = useState('');
+  const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [isResendingEmail, setIsResendingEmail] = useState(false);
   const [emailFeedback, setEmailFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -144,7 +148,7 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
     try {
       const res = await fetch(`/api/bookings/${encodeURIComponent(ticket.id)}/resend-voucher`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ email: ticket.customerEmail })
       });
       const data = await res.json();
@@ -211,24 +215,41 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
     setSelectedMentions([]);
   };
 
-  // Add simulated attachment
-  const handleAddAttachment = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newAttachmentName.trim()) return;
+  // Upload real attachment to backend (/api/attachments/upload -> /app/data/attachments)
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAttachmentError(null);
+    setIsUploadingAttachment(true);
+    try {
+      const uploaded = await uploadBookingAttachment(file);
+      const updatedTicket: Booking = {
+        ...ticket,
+        attachments: [...(ticket.attachments || []), { name: uploaded.name, url: uploaded.url, size: uploaded.size }]
+      };
+      onUpdateTicket(updatedTicket);
+    } catch (err: any) {
+      setAttachmentError(err?.message || 'Error al subir el archivo adjunto.');
+    } finally {
+      setIsUploadingAttachment(false);
+      if (attachmentInputRef.current) {
+        attachmentInputRef.current.value = '';
+      }
+    }
+  };
 
-    const newFile = {
-      name: newAttachmentName.trim(),
-      url: '#',
-      size: `${Math.floor(Math.random() * 800 + 100)} KB`
-    };
-
+  const handleRemoveAttachment = async (index: number) => {
+    const targetAtt = (ticket.attachments || [])[index];
+    if (!targetAtt) return;
+    if (!confirm(`¿Eliminar el adjunto "${targetAtt.name}"?`)) return;
+    if (targetAtt.url && targetAtt.url.startsWith('/attachments/')) {
+      await deleteBookingAttachment(targetAtt.url);
+    }
     const updatedTicket: Booking = {
       ...ticket,
-      attachments: [...(ticket.attachments || []), newFile]
+      attachments: (ticket.attachments || []).filter((_, i) => i !== index)
     };
-
     onUpdateTicket(updatedTicket);
-    setNewAttachmentName('');
   };
 
   // Handle Move Ticket Status (Checking Admin Permission for backward move)
@@ -614,29 +635,42 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
             {activeTab === 'attachments' && (
               <div className="space-y-6">
                 
-                {/* Add Attachment Form */}
-                <form onSubmit={handleAddAttachment} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex gap-2">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Nombre del documento o archivo adjunto (ej: Voucher_Firmado.pdf)"
-                    value={newAttachmentName}
-                    onChange={e => setNewAttachmentName(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#00A896]"
-                  />
-                  <button
-                    type="submit"
-                    className="bg-slate-900 hover:bg-slate-800 text-white font-bold px-4 py-2 rounded-xl text-xs flex items-center gap-1.5"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Adjuntar</span>
-                  </button>
-                </form>
+                {/* Real File Upload Control */}
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="text-xs text-slate-600">
+                      <span className="font-bold text-slate-900 block">Subir archivo adjunto al ticket</span>
+                      <span className="text-[11px] text-slate-500">PDF, imágenes, Word, Excel, TXT o CSV (máx. 20 MB). Persistido en servidor.</span>
+                    </div>
+                    <input
+                      ref={attachmentInputRef}
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.doc,.docx,.xls,.xlsx,.txt,.csv"
+                      onChange={handleFileSelected}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={isUploadingAttachment}
+                      onClick={() => attachmentInputRef.current?.click()}
+                      className="bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold px-4 py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{isUploadingAttachment ? 'Subiendo...' : 'Subir Archivo'}</span>
+                    </button>
+                  </div>
+                  {attachmentError && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{attachmentError}</span>
+                    </div>
+                  )}
+                </div>
 
                 {/* Attachments Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(ticket.attachments || []).map((att, i) => (
-                    <div key={i} className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center justify-between text-xs">
+                    <div key={i} className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2.5 overflow-hidden">
                         <Paperclip className="w-4 h-4 text-[#00A896] shrink-0" />
                         <div className="truncate">
@@ -644,14 +678,32 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
                           <span className="text-[10px] font-mono text-slate-400">{att.size}</span>
                         </div>
                       </div>
-                      <a 
-                        href="#" 
-                        onClick={e => { e.preventDefault(); alert(`Descargando ${att.name}...`); }}
-                        className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-900"
-                        title="Descargar adjunto"
-                      >
-                        <Download className="w-4 h-4" />
-                      </a>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {att.url && att.url !== '#' ? (
+                          <a 
+                            href={att.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            download={att.name}
+                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-900"
+                            title="Descargar adjunto"
+                          >
+                            <Download className="w-4 h-4" />
+                          </a>
+                        ) : (
+                          <span className="text-[10px] font-mono text-slate-400 px-1">Legacy</span>
+                        )}
+                        {(userRole === 'admin' || userRole === 'operador' || userRole === 'asesor') && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAttachment(i)}
+                            className="p-1.5 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600"
+                            title="Eliminar adjunto"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
 

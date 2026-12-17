@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import multer from 'multer';
 import sharp from 'sharp';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -42,6 +43,7 @@ const PORT = process.env.PORT || 3001;
 // Storage directories configuration
 const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, '../data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+const ATTACHMENTS_DIR = path.join(DATA_DIR, 'attachments');
 const EXCURSIONS_FILE = path.join(DATA_DIR, 'excursions.json');
 const DEFAULT_EXCURSIONS_FILE = path.join(__dirname, 'defaultExcursions.json');
 const SITE_CONTENT_FILE = path.join(DATA_DIR, 'site-content.json');
@@ -55,6 +57,8 @@ const DEFAULT_KIOSK_PINS = {
   'luis@grupovision.tur.ar': '1234',
   'santiago@grupovision.tur.ar': '1234'
 };
+const OPERATIONS_STATE_FILE = path.join(DATA_DIR, 'operations-state.json');
+const AUTH_SECRET_FILE = path.join(DATA_DIR, '.auth-secret');
 const PUBLIC_EXCURSIONS_DIR = path.resolve(__dirname, '../public/images/excursiones');
 const DIST_DIR = path.resolve(__dirname, '../dist');
 
@@ -64,6 +68,140 @@ if (!fs.existsSync(DATA_DIR)) {
 }
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+if (!fs.existsSync(ATTACHMENTS_DIR)) {
+  fs.mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+}
+
+// ==========================================
+// SERVER-SIDE AUTHENTICATION (HMAC-SHA256)
+// ==========================================
+function loadOrCreateAuthSecret() {
+  if (process.env.AUTH_SECRET && process.env.AUTH_SECRET.length >= 16) {
+    return process.env.AUTH_SECRET;
+  }
+  try {
+    if (fs.existsSync(AUTH_SECRET_FILE)) {
+      const existing = fs.readFileSync(AUTH_SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(AUTH_SECRET_FILE, generated, { mode: 0o600 });
+    return generated;
+  } catch (err) {
+    console.warn('[Auth] Could not persist .auth-secret, using runtime secret:', err.message);
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const AUTH_SECRET = loadOrCreateAuthSecret();
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+const SERVER_AUTH_USERS = [
+  {
+    id: 'usr-admin-01',
+    username: 'admin',
+    email: 'luis@grupovision.tur.ar',
+    name: 'Luis González',
+    role: 'admin',
+    roleLabel: 'Administrador General',
+    password: process.env.GV_ADMIN_PASSWORD || 'VisionAdmin2026!',
+    defaultView: 'admin-board',
+    branch: 'San Martín 398 (Casa Central)',
+    avatar: 'LG',
+    description: 'Acceso total: tarifas, descuentos globales, CMS, analítica, auditoría y control de retroceso en tickets.'
+  },
+  {
+    id: 'usr-asesor-02',
+    username: 'asesor',
+    email: 'thomas@grupovision.tur.ar',
+    name: 'Thomas González',
+    role: 'asesor',
+    roleLabel: 'Asesor Comercial Senior',
+    password: process.env.GV_ASESOR_PASSWORD || 'VisionAsesor2026!',
+    defaultView: 'advisor-board',
+    branch: 'Operativa de Montaña',
+    avatar: 'TG',
+    description: 'Directorio de viajeros, emisión de presupuestos rápidos y asignación de % de descuento discrecional.'
+  },
+  {
+    id: 'usr-operador-03',
+    username: 'operador',
+    email: 'santiago@grupovision.tur.ar',
+    name: 'Santiago González',
+    role: 'operador',
+    roleLabel: 'Jefe de Logística & Operador Mostrador',
+    password: process.env.GV_OPERADOR_PASSWORD || 'VisionOperador2026!',
+    defaultView: 'admin-board',
+    branch: 'San Martín 398 (Casa Central)',
+    avatar: 'SG',
+    description: 'Carga manual de tickets por mostrador, validación anti-sobreventas, asignación de flota y avance operativo.'
+  },
+  {
+    id: 'usr-traveler-04',
+    username: 'viajero',
+    email: 'carolina.gonzalez@gmail.com',
+    name: 'Carolina González',
+    role: 'traveler',
+    roleLabel: 'Viajera VIP',
+    password: process.env.GV_VIAJERO_PASSWORD || 'VisionViajero2026!',
+    defaultView: 'traveler-board',
+    branch: 'Buenos Aires (Cliente VIP)',
+    avatar: 'CG',
+    description: 'Portal de autoservicio: seguimiento de reservas, itinerarios, descarga de vouchers PDF y chat con asesor.'
+  }
+];
+
+function signAuthToken(user) {
+  const payload = {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    exp: Date.now() + TOKEN_TTL_MS
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', AUTH_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyAuthToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!payload || !payload.role || (payload.exp && Date.now() > payload.exp)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function requireAuth(allowedRoles) {
+  return (req, res, next) => {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+    const session = verifyAuthToken(token);
+    if (!session) {
+      return res.status(401).json({ error: 'Sesión requerida o expirada. Iniciá sesión nuevamente.' });
+    }
+    if (Array.isArray(allowedRoles) && allowedRoles.length > 0 && !allowedRoles.includes(session.role)) {
+      return res.status(403).json({ error: 'No tenés permisos suficientes para realizar esta acción.' });
+    }
+    req.authUser = session;
+    next();
+  };
 }
 
 // Initialize excursions, site-content and bookings data if not present
@@ -115,9 +253,7 @@ function getKioskPins() {
 }
 
 function saveKioskPins(pinsMap) {
-  const tempPath = `${KIOSK_PINS_FILE}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(pinsMap, null, 2), 'utf8');
-  fs.renameSync(tempPath, KIOSK_PINS_FILE);
+  writeJsonAtomic(KIOSK_PINS_FILE, pinsMap);
 }
 
 // Helper to read excursions
@@ -131,11 +267,23 @@ function getExcursions() {
   }
 }
 
+// Atomic JSON writer with rolling .bak snapshot
+function writeJsonAtomic(filePath, data) {
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.copyFileSync(filePath, `${filePath}.bak`);
+    }
+  } catch (bakErr) {
+    console.warn(`[Server] Could not create .bak for ${path.basename(filePath)}:`, bakErr.message);
+  }
+  const tempPath = `${filePath}.tmp`;
+  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tempPath, filePath);
+}
+
 // Helper to write excursions atomically
 function saveExcursions(data) {
-  const tempPath = `${EXCURSIONS_FILE}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tempPath, EXCURSIONS_FILE);
+  writeJsonAtomic(EXCURSIONS_FILE, data);
 }
 
 // Helpers for site content
@@ -153,9 +301,7 @@ function getSiteContent() {
 }
 
 function saveSiteContent(data) {
-  const tempPath = `${SITE_CONTENT_FILE}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tempPath, SITE_CONTENT_FILE);
+  writeJsonAtomic(SITE_CONTENT_FILE, data);
 }
 
 // Helpers for bookings
@@ -176,20 +322,43 @@ function getBookings() {
 }
 
 function saveBookings(data) {
-  const tempPath = `${BOOKINGS_FILE}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tempPath, BOOKINGS_FILE);
+  writeJsonAtomic(BOOKINGS_FILE, data);
+}
+
+// Helpers for operations state (staff permissions, travelers discounts, notifications, activity logs)
+function getOperationsState() {
+  try {
+    if (fs.existsSync(OPERATIONS_STATE_FILE)) {
+      return JSON.parse(fs.readFileSync(OPERATIONS_STATE_FILE, 'utf8'));
+    }
+  } catch (err) {
+    console.error('[Server] Error reading operations-state.json:', err);
+  }
+  return {};
+}
+
+function saveOperationsState(state) {
+  writeJsonAtomic(OPERATIONS_STATE_FILE, state);
 }
 
 // Middleware
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
+// Prevent browsers or reverse proxies from caching API responses (prices, CMS, bookings)
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
+
 // Static file hosting
 app.use('/uploads', express.static(UPLOADS_DIR));
+app.use('/attachments', express.static(ATTACHMENTS_DIR));
 app.use('/images', express.static(path.resolve(__dirname, '../public/images')));
 
-// Multer in-memory storage for instant Sharp processing
+// Multer in-memory storage for instant Sharp processing (images)
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 }, // 25 MB max before WebP compression
@@ -200,6 +369,82 @@ const upload = multer({
       cb(new Error('Solo se permiten archivos de imagen'));
     }
   }
+});
+
+// Multer disk/memory storage for ticket attachments (PDF, images, docs)
+const ALLOWED_ATTACHMENT_EXTS = new Set([
+  '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif',
+  '.doc', '.docx', '.xls', '.xlsx', '.txt', '.csv'
+]);
+
+const uploadAttachment = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB max
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (ALLOWED_ATTACHMENT_EXTS.has(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Formato de adjunto no permitido. Usá PDF, imagen, Word, Excel, TXT o CSV.'));
+    }
+  }
+});
+
+// ==========================================
+// AUTH API
+// ==========================================
+app.post('/api/auth/login', (req, res) => {
+  const { identifier, password } = req.body || {};
+  const cleanId = typeof identifier === 'string' ? identifier.trim().toLowerCase() : '';
+  const cleanPass = typeof password === 'string' ? password.trim() : '';
+
+  if (!cleanId || !cleanPass) {
+    return res.status(400).json({ error: 'Ingresá usuario o email y contraseña.' });
+  }
+
+  const found = SERVER_AUTH_USERS.find(
+    u => (u.username.toLowerCase() === cleanId || u.email.toLowerCase() === cleanId) && u.password === cleanPass
+  );
+
+  if (!found) {
+    return res.status(401).json({ error: 'Credenciales incorrectas.' });
+  }
+
+  const { password: _pw, ...safeUser } = found;
+  const token = signAuthToken(safeUser);
+  res.json({ success: true, user: safeUser, token });
+});
+
+app.get('/api/auth/me', requireAuth(), (req, res) => {
+  const found = SERVER_AUTH_USERS.find(u => u.id === req.authUser.id);
+  if (!found) {
+    return res.status(401).json({ error: 'Usuario no encontrado.' });
+  }
+  const { password: _pw, ...safeUser } = found;
+  res.json({ ok: true, user: safeUser });
+});
+
+// Demo quick-login endpoint STRICTLY restricted to test/localhost hostnames (never prod)
+app.post('/api/auth/demo-login', (req, res) => {
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0].toLowerCase();
+  const isAllowedTestHost =
+    hostHeader === 'gv-pay.iatomica.com' ||
+    hostHeader === 'localhost' ||
+    hostHeader === '127.0.0.1';
+
+  if (!isAllowedTestHost) {
+    return res.status(403).json({ error: 'Acceso demo no disponible en este entorno.' });
+  }
+
+  const role = String(req.body?.role || '').trim().toLowerCase();
+  const found = SERVER_AUTH_USERS.find(u => u.role === role && (role === 'asesor' || role === 'admin'));
+  if (!found) {
+    return res.status(400).json({ error: 'Rol demo inválido.' });
+  }
+
+  const { password: _pw, ...safeUser } = found;
+  const token = signAuthToken(safeUser);
+  res.json({ success: true, user: safeUser, token });
 });
 
 // ==========================================
@@ -222,7 +467,7 @@ app.get('/api/kiosk-pins', (_req, res) => {
   }
 });
 
-app.put('/api/kiosk-pins/:email', (req, res) => {
+app.put('/api/kiosk-pins/:email', requireAuth(['admin', 'operador', 'asesor']), (req, res) => {
   try {
     const emailKey = decodeURIComponent(String(req.params.email || '')).trim().toLowerCase();
     const cleanPin = String(req.body?.pin ?? '').replace(/\D/g, '');
@@ -261,11 +506,11 @@ app.get('/api/excursions', (req, res) => {
 });
 
 // PUT replace all excursions (bulk sync)
-app.put('/api/excursions', (req, res) => {
+app.put('/api/excursions', requireAuth(['admin', 'operador']), (req, res) => {
   try {
     const data = req.body;
-    if (!Array.isArray(data)) {
-      return res.status(400).json({ error: 'El cuerpo debe ser una lista de excursiones' });
+    if (!Array.isArray(data) || data.length === 0) {
+      return res.status(400).json({ error: 'El cuerpo debe ser una lista no vacía de excursiones' });
     }
     saveExcursions(data);
     res.json({ success: true, count: data.length });
@@ -275,7 +520,7 @@ app.put('/api/excursions', (req, res) => {
 });
 
 // POST save or update single excursion
-app.post('/api/excursions', (req, res) => {
+app.post('/api/excursions', requireAuth(['admin', 'operador']), (req, res) => {
   try {
     const item = req.body;
     if (!item || !item.id) {
@@ -295,8 +540,41 @@ app.post('/api/excursions', (req, res) => {
   }
 });
 
+// PATCH reorder excursions by ID list only (Admin only - never overwrites prices/photos)
+app.patch('/api/excursions/reorder', requireAuth(['admin']), (req, res) => {
+  try {
+    const { orderedIds } = req.body || {};
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      return res.status(400).json({ error: 'Se requiere una lista válida de orderedIds' });
+    }
+    const current = getExcursions();
+    const byId = new Map(current.map(e => [e.id, e]));
+    const seen = new Set();
+    const reordered = [];
+
+    for (const id of orderedIds) {
+      if (typeof id === 'string' && byId.has(id) && !seen.has(id)) {
+        reordered.push(byId.get(id));
+        seen.add(id);
+      }
+    }
+    // Preserve any excursion not listed in orderedIds at the end so nothing is ever lost
+    for (const item of current) {
+      if (!seen.has(item.id)) {
+        reordered.push(item);
+      }
+    }
+
+    saveExcursions(reordered);
+    res.json({ success: true, count: reordered.length, excursions: reordered });
+  } catch (err) {
+    console.error('[Server] Error reordering excursions:', err);
+    res.status(500).json({ error: 'Error al reordenar excursiones' });
+  }
+});
+
 // DELETE single excursion
-app.delete('/api/excursions/:id', (req, res) => {
+app.delete('/api/excursions/:id', requireAuth(['admin', 'operador']), (req, res) => {
   try {
     const { id } = req.params;
     const current = getExcursions();
@@ -309,7 +587,7 @@ app.delete('/api/excursions/:id', (req, res) => {
 });
 
 // POST reset to factory catalog
-app.post('/api/excursions/reset', (req, res) => {
+app.post('/api/excursions/reset', requireAuth(['admin']), (req, res) => {
   try {
     if (fs.existsSync(DEFAULT_EXCURSIONS_FILE)) {
       const defaultData = JSON.parse(fs.readFileSync(DEFAULT_EXCURSIONS_FILE, 'utf8'));
@@ -338,7 +616,7 @@ app.get('/api/site-content', (req, res) => {
 });
 
 // PUT update site content
-app.put('/api/site-content', (req, res) => {
+app.put('/api/site-content', requireAuth(['admin', 'operador']), (req, res) => {
   try {
     const data = req.body;
     if (!data || typeof data !== 'object') {
@@ -352,7 +630,7 @@ app.put('/api/site-content', (req, res) => {
 });
 
 // POST reset site content to defaults
-app.post('/api/site-content/reset', (req, res) => {
+app.post('/api/site-content/reset', requireAuth(['admin']), (req, res) => {
   try {
     if (fs.existsSync(DEFAULT_SITE_CONTENT_FILE)) {
       const defaultData = JSON.parse(fs.readFileSync(DEFAULT_SITE_CONTENT_FILE, 'utf8'));
@@ -381,7 +659,7 @@ app.get('/api/bookings', (req, res) => {
 });
 
 // POST create or upsert a booking
-app.post('/api/bookings', (req, res) => {
+app.post('/api/bookings', requireAuth(['admin', 'operador', 'asesor', 'traveler']), (req, res) => {
   try {
     const newBooking = req.body;
     if (!newBooking || !newBooking.id) {
@@ -418,7 +696,7 @@ app.post('/api/bookings', (req, res) => {
 });
 
 // PUT update all bookings in bulk
-app.put('/api/bookings', (req, res) => {
+app.put('/api/bookings', requireAuth(['admin', 'operador', 'asesor']), (req, res) => {
   try {
     const data = req.body;
     if (!Array.isArray(data)) {
@@ -434,7 +712,7 @@ app.put('/api/bookings', (req, res) => {
 });
 
 // DELETE booking by ID (Admin only)
-app.delete('/api/bookings/:id', (req, res) => {
+app.delete('/api/bookings/:id', requireAuth(['admin']), (req, res) => {
   try {
     const { id } = req.params;
     const bookings = getBookings();
@@ -459,7 +737,7 @@ registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions });
 // ==========================================
 // EMAIL NOTIFICATIONS API (Resend)
 // ==========================================
-registerMailerRoutes(app, { getBookings, saveBookings });
+registerMailerRoutes(app, { getBookings, saveBookings, requireAuth });
 
 // ==========================================
 // MEDIA LIBRARY API (WordPress Style)
@@ -480,7 +758,7 @@ function getMediaFolders() {
 
 function saveMediaFolders(folders) {
   try {
-    fs.writeFileSync(MEDIA_FOLDERS_FILE, JSON.stringify(folders, null, 2), 'utf8');
+    writeJsonAtomic(MEDIA_FOLDERS_FILE, folders);
   } catch (e) {
     console.error('[Media] Error saving media-folders.json:', e);
   }
@@ -573,7 +851,7 @@ app.get('/api/media', async (req, res) => {
 });
 
 // POST upload and normalize to WebP + generate thumbnail
-app.post('/api/media/upload', upload.single('image'), async (req, res) => {
+app.post('/api/media/upload', requireAuth(['admin', 'operador']), upload.single('image'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No se envió ningún archivo de imagen' });
@@ -637,7 +915,7 @@ app.post('/api/media/upload', upload.single('image'), async (req, res) => {
 });
 
 // PATCH move media item to another folder
-app.patch('/api/media/:fileId/folder', (req, res) => {
+app.patch('/api/media/:fileId/folder', requireAuth(['admin', 'operador']), (req, res) => {
   try {
     const { fileId } = req.params;
     const { folder } = req.body;
@@ -655,7 +933,7 @@ app.patch('/api/media/:fileId/folder', (req, res) => {
 });
 
 // DELETE media item
-app.delete('/api/media/:filename', (req, res) => {
+app.delete('/api/media/:filename', requireAuth(['admin', 'operador']), (req, res) => {
   try {
     const { filename } = req.params;
     // Security check: prevent directory traversal
@@ -685,15 +963,194 @@ app.delete('/api/media/:filename', (req, res) => {
 });
 
 // ==========================================
+// TICKET ATTACHMENTS API (Real persisted files)
+// ==========================================
+app.post('/api/attachments/upload', requireAuth(['admin', 'operador', 'asesor']), uploadAttachment.single('file'), (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'No se envió ningún archivo adjunto' });
+    }
+    const originalName = req.file.originalname || 'documento';
+    const ext = path.extname(originalName).toLowerCase();
+    const baseSlug = path.parse(originalName).name
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9_-]/g, '-')
+      .replace(/-+/g, '-')
+      .slice(0, 60) || 'adjunto';
+    const storedName = `att-${baseSlug}-${Date.now()}${ext}`;
+    const storedPath = path.join(ATTACHMENTS_DIR, storedName);
+    fs.writeFileSync(storedPath, req.file.buffer);
+
+    const sizeKB = req.file.size / 1024;
+    const formattedSize = sizeKB >= 1024
+      ? `${(sizeKB / 1024).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(sizeKB))} KB`;
+
+    res.json({
+      success: true,
+      attachment: {
+        name: originalName,
+        storedName,
+        url: `/attachments/${storedName}`,
+        size: formattedSize
+      }
+    });
+  } catch (err) {
+    console.error('[Attachments] Error saving attachment:', err);
+    res.status(500).json({ error: 'Error al guardar el archivo adjunto' });
+  }
+});
+
+app.delete('/api/attachments/:filename', requireAuth(['admin', 'operador', 'asesor']), (req, res) => {
+  try {
+    const safeName = path.basename(req.params.filename);
+    const filePath = path.join(ATTACHMENTS_DIR, safeName);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+    res.json({ success: true });
+  } catch (err) {
+    console.error('[Attachments] Error deleting attachment:', err);
+    res.status(500).json({ error: 'Error al eliminar adjunto' });
+  }
+});
+
+// ==========================================
+// OPERATIONS STATE API (Staff, Travelers, Notifications, Logs)
+// ==========================================
+app.get('/api/operations-state', requireAuth(), (req, res) => {
+  try {
+    res.json(getOperationsState());
+  } catch (err) {
+    res.status(500).json({ error: 'Error al leer estado operativo' });
+  }
+});
+
+app.put('/api/operations-state/staff', requireAuth(['admin']), (req, res) => {
+  try {
+    if (!Array.isArray(req.body)) {
+      return res.status(400).json({ error: 'Lista de personal inválida' });
+    }
+    const state = getOperationsState();
+    state.staff = req.body;
+    saveOperationsState(state);
+    res.json({ success: true, count: req.body.length });
+  } catch (err) {
+    res.status(500).json({ error: 'Error al guardar permisos de personal' });
+  }
+});
+
+app.put('/api/operations-state/travelers', requireAuth(['admin', 'operador', 'asesor']), (req, res) => {
+  try {
+    if (!Array.isArray(req.body)) {
+      return res.status(400).json({ error: 'Lista de viajeros inválida' });
+    }
+    const state = getOperationsState();
+    state.travelers = req.body;
+    saveOperationsState(state);
+    res.json({ success: true, count: req.body.length });
+  } catch (err) {
+    res.status(500).json({ error: 'Error al guardar descuentos de viajeros' });
+  }
+});
+
+app.post('/api/operations-state/notifications', requireAuth(), (req, res) => {
+  try {
+    const notif = req.body;
+    if (!notif || !notif.message) {
+      return res.status(400).json({ error: 'Notificación inválida' });
+    }
+    const state = getOperationsState();
+    const list = Array.isArray(state.notifications) ? state.notifications : [];
+    state.notifications = [notif, ...list].slice(0, 200);
+    saveOperationsState(state);
+    res.json({ success: true, notification: notif });
+  } catch (err) {
+    res.status(500).json({ error: 'Error al guardar notificación' });
+  }
+});
+
+app.post('/api/operations-state/notifications/read-all', requireAuth(), (req, res) => {
+  try {
+    const state = getOperationsState();
+    const list = Array.isArray(state.notifications) ? state.notifications : [];
+    state.notifications = list.map(n => ({ ...n, isRead: true }));
+    saveOperationsState(state);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Error al actualizar notificaciones' });
+  }
+});
+
+app.post('/api/operations-state/logs', requireAuth(), (req, res) => {
+  try {
+    const log = req.body;
+    if (!log || !log.action) {
+      return res.status(400).json({ error: 'Log inválido' });
+    }
+    const state = getOperationsState();
+    const list = Array.isArray(state.activityLogs) ? state.activityLogs : [];
+    state.activityLogs = [log, ...list].slice(0, 300);
+    saveOperationsState(state);
+    res.json({ success: true, log });
+  } catch (err) {
+    res.status(500).json({ error: 'Error al guardar log de actividad' });
+  }
+});
+
+// ==========================================
+// STORAGE HEALTH & DIAGNOSTICS
+// ==========================================
+app.get('/api/health/storage', (req, res) => {
+  try {
+    const statInfo = (p) => {
+      if (!fs.existsSync(p)) return { exists: false };
+      const st = fs.statSync(p);
+      return { exists: true, sizeBytes: st.size, updatedAt: st.mtime.toISOString() };
+    };
+    const uploads = fs.existsSync(UPLOADS_DIR)
+      ? fs.readdirSync(UPLOADS_DIR).filter(f => f.endsWith('.webp'))
+      : [];
+    const attachments = fs.existsSync(ATTACHMENTS_DIR)
+      ? fs.readdirSync(ATTACHMENTS_DIR)
+      : [];
+    res.json({
+      ok: true,
+      dataDir: DATA_DIR,
+      excursionsCount: getExcursions().length,
+      bookingsCount: getBookings().length,
+      uploadsCount: uploads.length,
+      attachmentsCount: attachments.length,
+      files: {
+        excursions: statInfo(EXCURSIONS_FILE),
+        siteContent: statInfo(SITE_CONTENT_FILE),
+        bookings: statInfo(BOOKINGS_FILE),
+        mediaFolders: statInfo(MEDIA_FOLDERS_FILE),
+        operationsState: statInfo(OPERATIONS_STATE_FILE),
+        kioskPins: statInfo(KIOSK_PINS_FILE)
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// ==========================================
 // ADMINISTRATIVE BACKUP & RESTORE
 // ==========================================
-app.get('/api/admin/backup', (req, res) => {
+app.get('/api/admin/backup', requireAuth(['admin']), (req, res) => {
   try {
     const backup = {
       timestamp: new Date().toISOString(),
       app: 'Grupo Visión Bariloche',
       excursions: getExcursions(),
-      siteContent: getSiteContent()
+      siteContent: getSiteContent(),
+      bookings: getBookings(),
+      mediaFolders: getMediaFolders(),
+      operationsState: getOperationsState(),
+      kioskPins: getKioskPins()
     };
     res.setHeader('Content-Disposition', `attachment; filename=grupovision_backup_${Date.now()}.json`);
     res.setHeader('Content-Type', 'application/json');
@@ -704,14 +1161,26 @@ app.get('/api/admin/backup', (req, res) => {
   }
 });
 
-app.post('/api/admin/restore', (req, res) => {
+app.post('/api/admin/restore', requireAuth(['admin']), (req, res) => {
   try {
-    const { excursions, siteContent } = req.body;
+    const { excursions, siteContent, bookings, mediaFolders, operationsState, kioskPins } = req.body;
     if (Array.isArray(excursions) && excursions.length > 0) {
       saveExcursions(excursions);
     }
     if (siteContent && typeof siteContent === 'object') {
       saveSiteContent(siteContent);
+    }
+    if (Array.isArray(bookings)) {
+      saveBookings(bookings);
+    }
+    if (mediaFolders && typeof mediaFolders === 'object') {
+      saveMediaFolders(mediaFolders);
+    }
+    if (operationsState && typeof operationsState === 'object') {
+      saveOperationsState(operationsState);
+    }
+    if (kioskPins && typeof kioskPins === 'object') {
+      saveKioskPins(kioskPins);
     }
     res.json({ success: true, message: 'Copia de seguridad restaurada correctamente' });
   } catch (err) {
@@ -729,7 +1198,7 @@ if (fs.existsSync(DIST_DIR)) {
 
 // SPA Fallback: return index.html for any GET request that doesn't match API or static files
 app.use((req, res) => {
-  if (req.method === 'GET' && !req.path.startsWith('/api') && !req.path.startsWith('/uploads')) {
+  if (req.method === 'GET' && !req.path.startsWith('/api') && !req.path.startsWith('/uploads') && !req.path.startsWith('/attachments')) {
     const indexPath = path.join(DIST_DIR, 'index.html');
     if (fs.existsSync(indexPath)) {
       return res.sendFile(indexPath);

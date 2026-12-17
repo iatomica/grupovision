@@ -1,3 +1,5 @@
+import { getAuthHeaders } from '../data/authUsers';
+
 const KIOSK_PINS_STORAGE_KEY = 'gv_kiosk_user_pins_v1';
 
 export const DEFAULT_KIOSK_PIN = '1234';
@@ -66,7 +68,7 @@ export async function updateUserKioskPinAsync(
   try {
     const res = await fetch(`/api/kiosk-pins/${encodeURIComponent(emailKey)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({ pin: cleanPin })
     });
     if (res.ok) {

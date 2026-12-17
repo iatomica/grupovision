@@ -66,7 +66,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { EXCURSIONS_DATA, Excursion } from './data/excursionsData';
-import { authenticate, saveSession, getSavedSession, clearSession } from './data/authUsers';
+import { authenticate, authenticateDemo, saveSession, getSavedSession, clearSession } from './data/authUsers';
 import { 
   LanguageCode, 
   LANGUAGES, 
@@ -76,7 +76,7 @@ import {
   getExcursionSeniorPrice,
   getExcursionContent 
 } from './data/translations';
-import { loadExcursions, saveExcursions, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
+import { loadExcursions, saveSingleExcursion, deleteSingleExcursion, reorderExcursionsAsync, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
 import { JiraTicketModal, Booking, TicketComment } from './components/JiraTicketModal';
 import { loadBookings, fetchBookingsAsync, saveBookingAsync, deleteBookingAsync } from './utils/bookingsStorage';
 import {
@@ -87,6 +87,14 @@ import {
   updateUserKioskPinAsync,
   getEffectiveKioskPin
 } from './utils/kioskPinsStorage';
+import {
+  fetchOperationsStateAsync,
+  saveStaffAsync,
+  saveTravelersAsync,
+  pushNotificationAsync,
+  markAllNotificationsReadAsync,
+  pushActivityLogAsync
+} from './utils/operationsStorage';
 import { DeleteBookingConfirmModal } from './components/DeleteBookingConfirmModal';
 import { NotificationsModal, UserNotification } from './components/NotificationsModal';
 import { TravelerUser, INITIAL_TRAVELERS } from './data/usersData';
@@ -347,6 +355,16 @@ export default function App() {
   const knownBookingIdsRef = useRef<Set<string>>(new Set());
   const bookingsHydratedRef = useRef<boolean>(false);
 
+  // Sync persisted operations state (staff, travelers, notifications, activityLogs)
+  const syncOperationsStateFromServer = async () => {
+    const ops = await fetchOperationsStateAsync();
+    if (!ops) return;
+    if (Array.isArray(ops.staff) && ops.staff.length > 0) setStaffList(ops.staff);
+    if (Array.isArray(ops.travelers) && ops.travelers.length > 0) setTravelersList(ops.travelers);
+    if (Array.isArray(ops.notifications) && ops.notifications.length > 0) setNotifications(ops.notifications);
+    if (Array.isArray(ops.activityLogs) && ops.activityLogs.length > 0) setActivityLogs(ops.activityLogs);
+  };
+
   // Silent server refresh helper (used by Kiosk on idle & network reconnect)
   const refreshCatalogFromServer = useCallback(() => {
     fetchExcursionsAsync().then(fresh => {
@@ -363,27 +381,39 @@ export default function App() {
     });
   }, []);
 
-  // Sync fresh excursions, site content and bookings from persistent API on mount
+  // Sync all data from persistent API (on mount & after backup restore)
+  const syncAllFromServer = async () => {
+    const [freshExcursions, freshContent, freshBookings] = await Promise.all([
+      fetchExcursionsAsync(),
+      fetchSiteContentAsync(),
+      fetchBookingsAsync(INITIAL_BOOKINGS)
+    ]);
+    if (freshExcursions && freshExcursions.length > 0) setExcursionsList(freshExcursions);
+    if (freshContent && freshContent.about) setSiteContent(freshContent);
+    if (freshBookings && freshBookings.length > 0) {
+      knownBookingIdsRef.current = new Set(freshBookings.map(b => b.id));
+      bookingsHydratedRef.current = true;
+      setBookings(freshBookings);
+    }
+    await syncOperationsStateFromServer();
+  };
+
+  // Helper to append and persist activity logs
+  const appendActivityLog = (entry: Omit<SystemActivityLog, 'id' | 'timestamp'> & { timestamp?: string }) => {
+    const log: SystemActivityLog = {
+      id: `log-${Date.now().toString().slice(-6)}`,
+      timestamp: entry.timestamp || new Date().toLocaleString('es-AR'),
+      user: entry.user,
+      action: entry.action,
+      type: entry.type
+    };
+    setActivityLogs(prev => [log, ...prev]);
+    pushActivityLogAsync(log);
+  };
+
+  // Sync fresh excursions, site content, bookings and operations state on mount
   useEffect(() => {
-    fetchExcursionsAsync().then(fresh => {
-      if (fresh && fresh.length > 0) {
-        setExcursionsList(fresh);
-      }
-    });
-
-    fetchSiteContentAsync().then(freshContent => {
-      if (freshContent && freshContent.about) {
-        setSiteContent(freshContent);
-      }
-    });
-
-    fetchBookingsAsync(INITIAL_BOOKINGS).then(freshBookings => {
-      if (freshBookings && freshBookings.length > 0) {
-        knownBookingIdsRef.current = new Set(freshBookings.map(b => b.id));
-        bookingsHydratedRef.current = true;
-        setBookings(freshBookings);
-      }
-    });
+    syncAllFromServer();
   }, []);
 
   // Live polling for Admin & Advisor panels so online Payway payments arrive immediately without F5
@@ -527,19 +557,18 @@ export default function App() {
   };
 
   const handleSaveManualBooking = (newB: Booking) => {
-    saveBookingAsync(newB);
+    saveBookingAsync(newB).then(ok => {
+      if (!ok) {
+        alert('No se pudo confirmar el guardado de la reserva en el servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => [newB, ...prev]);
 
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Administrador Mostrador',
-        action: `Registró por mostrador a ${newB.customerName} (${newB.guests} pax) en "${newB.excursionTitle}" para el ${newB.date} (${newB.shiftName || newB.shiftTime || 'Salida confirmada'}). Ticket: ${newB.code}`,
-        timestamp: 'Justo ahora',
-        type: 'ticket'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: userName || 'Administrador Mostrador',
+      action: `Registró por mostrador a ${newB.customerName} (${newB.guests} pax) en "${newB.excursionTitle}" para el ${newB.date} (${newB.shiftName || newB.shiftTime || 'Salida confirmada'}). Ticket: ${newB.code}`,
+      type: 'ticket'
+    });
   };
 
   const [staffList, setStaffList] = useState<StaffMember[]>(INITIAL_STAFF);
@@ -674,13 +703,13 @@ export default function App() {
     setIsBannerCollapsed(scrollTop > 50);
   };
 
-  // Handler for Form Login with Credentials (Usuario y Contraseña)
-  const handleFormLogin = (e: React.FormEvent) => {
+  // Handler for Form Login with Credentials (Usuario y Contraseña -> Backend HMAC Auth)
+  const handleFormLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
     setIsLoggingIn(true);
 
-    const authenticatedUser = authenticate(loginIdentifier, loginPassword);
+    const authenticatedUser = await authenticate(loginIdentifier, loginPassword);
 
     if (!authenticatedUser) {
       setIsLoggingIn(false);
@@ -688,22 +717,19 @@ export default function App() {
       return;
     }
 
-    // Establecer estado de usuario y guardar sesión
+    // Establecer estado de usuario y guardar sesión firmada
     setUserRole(authenticatedUser.role);
     setUserName(authenticatedUser.name);
     setUserEmail(authenticatedUser.email);
     saveSession(authenticatedUser);
 
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: `${authenticatedUser.name} (${authenticatedUser.roleLabel})`,
-        action: `Inició sesión en el sistema (${authenticatedUser.branch || 'Acceso web'})`,
-        timestamp: 'Justo ahora',
-        type: 'auth'
-      },
-      ...prev
-    ]);
+    await syncOperationsStateFromServer();
+
+    appendActivityLog({
+      user: `${authenticatedUser.name} (${authenticatedUser.roleLabel})`,
+      action: `Inició sesión en el sistema (${authenticatedUser.branch || 'Acceso web'})`,
+      type: 'auth'
+    });
 
     setIsLoggingIn(false);
     setLoginIdentifier('');
@@ -741,7 +767,11 @@ export default function App() {
       });
       // Upsert ONLY the changed ticket so we never overwrite concurrent online Payway bookings on the server
       if (movedBooking) {
-        saveBookingAsync(movedBooking);
+        saveBookingAsync(movedBooking).then(ok => {
+          if (!ok) {
+            alert('No se pudo confirmar el cambio de estado del ticket en el servidor. Verificá tu sesión y conexión.');
+          }
+        });
       }
       return updatedList;
     });
@@ -757,7 +787,11 @@ export default function App() {
 
   // Update Ticket from Jira Modal
   const handleUpdateTicket = (updated: Booking) => {
-    saveBookingAsync(updated);
+    saveBookingAsync(updated).then(ok => {
+      if (!ok) {
+        alert('No se pudo confirmar la actualización del ticket en el servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => prev.map(b => b.id === updated.id ? updated : b));
     setSelectedTicket(updated);
   };
@@ -774,22 +808,22 @@ export default function App() {
     const target = ticketToDelete;
 
     // 1. Persistir eliminación en backend y localStorage
-    await deleteBookingAsync(target.id);
+    const deletedOk = await deleteBookingAsync(target.id);
+    if (!deletedOk) {
+      setIsDeletingTicket(false);
+      alert('No se pudo confirmar la eliminación del ticket en el servidor. Verificá tu sesión de Administrador y reintentá.');
+      return;
+    }
 
     // 2. Actualizar estado reactivo de reservas
     setBookings(prev => prev.filter(b => b.id !== target.id && b.code !== target.code));
 
     // 3. Registrar en auditoría de actividad del sistema
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Administrador General',
-        action: `Eliminó el ticket ${target.code} (${target.customerName} - "${target.excursionTitle}") de los registros del sistema`,
-        timestamp: 'Justo ahora',
-        type: 'system'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: userName || 'Administrador General',
+      action: `Eliminó el ticket ${target.code} (${target.customerName} - "${target.excursionTitle}") de los registros del sistema`,
+      type: 'system'
+    });
 
     // 4. Si el ticket eliminado estaba abierto en el modal de detalle, cerrarlo
     if (selectedTicket && (selectedTicket.id === target.id || selectedTicket.code === target.code)) {
@@ -803,21 +837,23 @@ export default function App() {
   // Add Notification from Mentions
   const handleAddNotification = (notifData: { recipientEmail: string; senderName: string; ticketCode: string; ticketId: string; message: string }) => {
     const newNotif: UserNotification = {
-      id: `n-${Date.now().toString().slice(-4)}`,
+      id: `n-${Date.now().toString().slice(-6)}`,
       recipientEmail: notifData.recipientEmail,
       senderName: notifData.senderName,
       ticketCode: notifData.ticketCode,
       ticketId: notifData.ticketId,
       message: notifData.message,
-      createdAt: 'Justo ahora',
+      createdAt: new Date().toLocaleString('es-AR'),
       isRead: false
     };
     setNotifications(prev => [newNotif, ...prev]);
+    pushNotificationAsync(newNotif);
   };
 
   // Mark all notifications read
   const handleMarkAllNotificationsRead = () => {
     setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+    markAllNotificationsReadAsync();
   };
 
   // Select ticket from notification
@@ -828,33 +864,43 @@ export default function App() {
     }
   };
 
-  // Update Permission for Staff
+  // Update Permission for Staff (Persisted to /api/operations-state/staff)
   const togglePermission = (staffId: string, permKey: keyof StaffMember) => {
-    setStaffList(prev => prev.map(s => {
-      if (s.id !== staffId) return s;
-      return { ...s, [permKey]: !s[permKey] };
-    }));
+    setStaffList(prev => {
+      const updated = prev.map(s => {
+        if (s.id !== staffId) return s;
+        return { ...s, [permKey]: !s[permKey] };
+      });
+      saveStaffAsync(updated).then(ok => {
+        if (!ok) {
+          alert('No se pudieron guardar los permisos de personal en el servidor (requiere sesión de Administrador).');
+        }
+      });
+      return updated;
+    });
   };
 
   // Handlers for Dynamic Promo & Excursion Rate Changes (Real-time Global Impact & Storage)
   const handleUpdateExcursionPromo = (id: string, updates: Partial<Excursion>) => {
     setExcursionsList(prev => {
-      const updated = prev.map(e => e.id === id ? { ...e, ...updates } : e);
-      saveExcursions(updated);
+      const targetItem = prev.find(e => e.id === id);
+      if (!targetItem) return prev;
+      const updatedItem = { ...targetItem, ...updates };
+      const updated = prev.map(e => e.id === id ? updatedItem : e);
+      saveSingleExcursion(updatedItem, updated).then(ok => {
+        if (!ok) {
+          alert('No se pudo confirmar el guardado en el servidor. Verificá tu conexión y reintentá para no perder cambios.');
+        }
+      });
       return updated;
     });
     const target = excursionsList.find(e => e.id === id);
     if (target) {
-      setActivityLogs(prev => [
-        {
-          id: `log-${Date.now().toString().slice(-4)}`,
-          user: userName || 'Administrador',
-          action: `Actualizó tarifa/promo de "${target.title}" ($${(updates.priceNum ?? target.priceNum)?.toLocaleString('es-AR')} ARS, ${updates.discountPercent ?? target.discountPercent ?? 0}% OFF)`,
-          timestamp: 'Justo ahora',
-          type: 'discount'
-        },
-        ...prev
-      ]);
+      appendActivityLog({
+        user: userName || 'Administrador',
+        action: `Actualizó tarifa/promo de "${target.title}" ($${(updates.priceNum ?? target.priceNum)?.toLocaleString('es-AR')} ARS, ${updates.discountPercent ?? target.discountPercent ?? 0}% OFF)`,
+        type: 'discount'
+      });
     }
   };
 
@@ -867,22 +913,21 @@ export default function App() {
       } else {
         updated = prev.map(e => e.id === excursion.id ? excursion : e);
       }
-      saveExcursions(updated);
+      saveSingleExcursion(excursion, updated).then(ok => {
+        if (!ok) {
+          alert('No se pudo confirmar el guardado de la excursión en el servidor. Verificá tu conexión y reintentá.');
+        }
+      });
       return updated;
     });
 
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Administrador',
-        action: isNew 
-          ? `Creó la nueva excursión "${excursion.title}" en la categoría ${excursion.category}` 
-          : `Editó ficha completa de "${excursion.title}" ($${(excursion.priceNum)?.toLocaleString('es-AR')} ARS)`,
-        timestamp: 'Justo ahora',
-        type: 'system'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: userName || 'Administrador',
+      action: isNew 
+        ? `Creó la nueva excursión "${excursion.title}" en la categoría ${excursion.category}` 
+        : `Editó ficha completa de "${excursion.title}" ($${(excursion.priceNum)?.toLocaleString('es-AR')} ARS)`,
+      type: 'system'
+    });
   };
 
   // Handler for Deleting Excursion
@@ -890,53 +935,60 @@ export default function App() {
     const target = excursionsList.find(e => e.id === id);
     setExcursionsList(prev => {
       const updated = prev.filter(e => e.id !== id);
-      saveExcursions(updated);
+      deleteSingleExcursion(id, updated).then(ok => {
+        if (!ok) {
+          alert('No se pudo confirmar la eliminación en el servidor. Verificá tu conexión y reintentá.');
+        }
+      });
       return updated;
     });
     if (target) {
-      setActivityLogs(prev => [
-        {
-          id: `log-${Date.now().toString().slice(-4)}`,
-          user: userName || 'Administrador',
-          action: `Eliminó la excursión "${target.title}" del catálogo activo`,
-          timestamp: 'Justo ahora',
-          type: 'system'
-        },
-        ...prev
-      ]);
+      appendActivityLog({
+        user: userName || 'Administrador',
+        action: `Eliminó la excursión "${target.title}" del catálogo activo`,
+        type: 'system'
+      });
     }
+  };
+
+  // Handler for Reordering Excursions (Admin only - sends IDs only, never overwrites prices/photos)
+  const handleReorderExcursions = async (orderedIds: string[]): Promise<boolean> => {
+    if (userRole !== 'admin') return false;
+    const reordered = await reorderExcursionsAsync(orderedIds);
+    if (!reordered) return false;
+    setExcursionsList(reordered);
+    setCurrentPage(1);
+    appendActivityLog({
+      user: userName || 'Administrador',
+      action: `Actualizó el orden de visualización del catálogo (${reordered.length} excursiones)`,
+      type: 'system'
+    });
+    return true;
   };
 
   // Handler for Resetting Catalog to Original Factory Data
   const handleResetCatalog = async () => {
     const resetList = await resetExcursionsToDefault();
     setExcursionsList(resetList);
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Luis (Admin)',
-        action: 'Restauró el catálogo completo de excursiones a los valores de fábrica',
-        timestamp: 'Justo ahora',
-        type: 'system'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: userName || 'Luis (Admin)',
+      action: 'Restauró el catálogo completo de excursiones a los valores de fábrica',
+      type: 'system'
+    });
   };
 
   // Handlers for Editable Site Content (CMS)
-  const handleSaveSiteContent = async (updated: SiteContentData) => {
+  const handleSaveSiteContent = async (updated: SiteContentData): Promise<boolean> => {
     setSiteContent(updated);
-    await saveSiteContent(updated);
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
+    const persisted = await saveSiteContent(updated);
+    if (persisted) {
+      appendActivityLog({
         user: userName || 'Luis (Admin)',
         action: 'Actualizó los contenidos de las secciones web institucionales',
-        timestamp: 'Justo ahora',
         type: 'system'
-      },
-      ...prev
-    ]);
+      });
+    }
+    return persisted;
   };
 
   const handleResetSiteContent = async () => {
@@ -944,21 +996,24 @@ export default function App() {
     setSiteContent(res);
   };
 
-  // Handlers for Traveler Discounts assigned by Advisor
+  // Handlers for Traveler Discounts assigned by Advisor (Persisted to /api/operations-state/travelers)
   const handleUpdateTravelerDiscount = (travelerId: string, discountPercent: number) => {
-    setTravelersList(prev => prev.map(tr => tr.id === travelerId ? { ...tr, customDiscountPercent: discountPercent } : tr));
+    setTravelersList(prev => {
+      const updated = prev.map(tr => tr.id === travelerId ? { ...tr, customDiscountPercent: discountPercent } : tr);
+      saveTravelersAsync(updated).then(ok => {
+        if (!ok) {
+          alert('No se pudo guardar el descuento del viajero en el servidor. Verificá tu sesión y conexión.');
+        }
+      });
+      return updated;
+    });
     const target = travelersList.find(tr => tr.id === travelerId);
     if (target) {
-      setActivityLogs(prev => [
-        {
-          id: `log-${Date.now().toString().slice(-4)}`,
-          user: userName || 'Asesor Comercial',
-          action: `Asignó ${discountPercent}% OFF exclusivo a la cuenta de ${target.name}`,
-          timestamp: 'Justo ahora',
-          type: 'discount'
-        },
-        ...prev
-      ]);
+      appendActivityLog({
+        user: userName || 'Asesor Comercial',
+        action: `Asignó ${discountPercent}% OFF exclusivo a la cuenta de ${target.name}`,
+        type: 'discount'
+      });
     }
   };
 
@@ -975,33 +1030,28 @@ export default function App() {
 
     // 1. Actualizar estado central de reservas y persistir en backend / localStorage
     knownBookingIdsRef.current.add(newB.id);
-    saveBookingAsync(newB);
+    saveBookingAsync(newB).then(ok => {
+      if (!ok) {
+        alert('No se pudo confirmar la reserva en el servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => [newB, ...prev]);
 
-    // 2. Registrar en auditoría de actividad (Logs operativos)
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Thomas González (Asesor Mostrador)',
-        action: `Emitió ticket ${newB.code} para ${newB.customerName} (${newB.guests} pax) en "${newB.excursionTitle}" - Salida: ${newB.date} (${newB.shiftTime || '09:00 hs'})`,
-        timestamp: 'Justo ahora',
-        type: 'ticket'
-      },
-      ...prev
-    ]);
+    // 2. Registrar en auditoría de actividad (Logs operativos persistidos)
+    appendActivityLog({
+      user: userName || 'Thomas González (Asesor Mostrador)',
+      action: `Emitió ticket ${newB.code} para ${newB.customerName} (${newB.guests} pax) en "${newB.excursionTitle}" - Salida: ${newB.date} (${newB.shiftTime || '09:00 hs'})`,
+      type: 'ticket'
+    });
 
-    // 3. Notificar al Administrador en el centro de notificaciones (Campanita unread)
-    const newNotif: UserNotification = {
-      id: `n-${Date.now().toString().slice(-4)}`,
+    // 3. Notificar al Administrador en el centro de notificaciones (Persistido)
+    handleAddNotification({
       recipientEmail: 'admin@grupovision.tur.ar',
       senderName: userName || 'Thomas González (Asesor Mostrador)',
       ticketCode: newB.code,
       ticketId: newB.id,
-      message: `Nueva reserva ingresada por mostrador para ${newB.customerName}: ${newB.excursionTitle} (${newB.guests} pax) para el ${newB.date}. Total: $${newB.totalPriceUSD.toLocaleString('es-AR')} ARS.`,
-      createdAt: 'Justo ahora',
-      isRead: false
-    };
-    setNotifications(prev => [newNotif, ...prev]);
+      message: `Nueva reserva ingresada por mostrador para ${newB.customerName}: ${newB.excursionTitle} (${newB.guests} pax) para el ${newB.date}. Total: $${newB.totalPriceUSD.toLocaleString('es-AR')} ARS.`
+    });
 
     // 4. Disparar Toast flotante en vivo para el Administrador
     setLiveAdminAlert({
@@ -1025,16 +1075,11 @@ export default function App() {
       return [confirmedBooking, ...prev];
     });
 
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: confirmedBooking.emittedBy || userName || 'Asesor Mostrador (Payway)',
-        action: `Cobró con Payway y emitió ticket ${confirmedBooking.code} para ${confirmedBooking.customerName} (${confirmedBooking.guests} pax) en "${confirmedBooking.excursionTitle}" - ID Payway: ${confirmedBooking.paymentDetails?.transactionId || 'OK'}`,
-        timestamp: 'Justo ahora',
-        type: 'ticket'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: confirmedBooking.emittedBy || userName || 'Asesor Mostrador (Payway)',
+      action: `Cobró con Payway y emitió ticket ${confirmedBooking.code} para ${confirmedBooking.customerName} (${confirmedBooking.guests} pax) en "${confirmedBooking.excursionTitle}" - ID Payway: ${confirmedBooking.paymentDetails?.transactionId || 'OK'}`,
+      type: 'ticket'
+    });
 
     handleAddNotification({
       recipientEmail: 'admin@grupovision.tur.ar',
@@ -1077,7 +1122,7 @@ export default function App() {
       status: 'COTIZACION',
       ticketType: 'Reserva',
       priority: currentTraveler.membershipLevel === 'VIP' ? 'VIP' : 'NORMAL',
-      assignedGuide: 'Asesor Asignado: Thomas Benítez',
+      assignedGuide: 'Asesor Asignado: Thomas González',
       assignedVehicle: 'Pendiente de Confirmación',
       operatorNotes: note || `Solicitud iniciada por viajero con ${discount}% OFF asignado.`,
       createdAt: new Date().toLocaleString(),
@@ -1085,18 +1130,17 @@ export default function App() {
       attachments: []
     };
 
-    saveBookingAsync(newB);
+    saveBookingAsync(newB).then(ok => {
+      if (!ok) {
+        alert('No se pudo enviar la solicitud al servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => [newB, ...prev]);
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: currentTraveler.name,
-        action: `Solicitó reserva con ${discount}% OFF en "${excursionTitle}" (Ticket ${newB.code})`,
-        timestamp: 'Justo ahora',
-        type: 'ticket'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: currentTraveler.name,
+      action: `Solicitó reserva con ${discount}% OFF en "${excursionTitle}" (Ticket ${newB.code})`,
+      type: 'ticket'
+    });
 
     // Send notification to staff
     handleAddNotification({
@@ -1136,7 +1180,11 @@ export default function App() {
       attachments: []
     };
 
-    saveBookingAsync(newB);
+    saveBookingAsync(newB).then(ok => {
+      if (!ok) {
+        alert('No se pudo confirmar la creación del ticket en el servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => [newB, ...prev]);
     setIsNewBookingModalOpen(false);
     setNewBookingData({
@@ -1721,7 +1769,7 @@ export default function App() {
           )}
 
           {/* ========================================================================= */}
-          {/* NEW BLOCK 1: QUIÉNES SOMOS & BENTO GRID DE TRAYECTORIA RECEPTIVA */}
+          {/* NEW BLOCK 1: QUIÉNES SOMOS */}
           {/* ========================================================================= */}
           <section id="nosotros" className="py-24 text-white border-t border-b border-slate-800 relative overflow-hidden">
             {/* Background Image Overlay */}
@@ -1737,7 +1785,7 @@ export default function App() {
             <div className="absolute top-0 right-1/4 w-96 h-96 bg-cyan-500/10 rounded-full filter blur-3xl pointer-events-none z-0" />
             <div className="absolute bottom-0 left-1/4 w-96 h-96 bg-blue-500/10 rounded-full filter blur-3xl pointer-events-none z-0" />
 
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 relative z-10 space-y-12 w-full">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 relative z-10 w-full">
               <div className="text-center max-w-3xl mx-auto space-y-4">
                 <span className="px-3.5 py-1.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-mono text-xs font-bold inline-flex items-center gap-1.5">
                   <Award className="w-3.5 h-3.5" />
@@ -1749,55 +1797,6 @@ export default function App() {
                 <p className="text-slate-300 text-sm sm:text-base leading-relaxed">
                   {siteContent.about.description}
                 </p>
-              </div>
-
-              {/* Bento Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <motion.div 
-                  whileHover={{ y: -4 }}
-                  className="transform-gpu md:col-span-2 bg-slate-800/80 backdrop-blur-xl border border-slate-700/80 rounded-3xl p-6 sm:p-8 space-y-6 flex flex-col justify-between shadow-xl"
-                >
-                  <div className="space-y-4">
-                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-white text-xl font-bold shadow-lg shadow-cyan-500/20">
-                      <Car className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-2xl font-bold text-white">{siteContent.about.fleetTitle}</h3>
-                    <p className="text-slate-300 text-sm leading-relaxed">
-                      {siteContent.about.fleetDescription}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2 sm:gap-4 pt-6 border-t border-slate-700/80 text-center font-mono">
-                    {siteContent.about.fleetMetrics.map((metric, mIdx) => (
-                      <div key={mIdx} className="bg-slate-900/60 p-2.5 sm:p-3 rounded-2xl border border-slate-700/50">
-                        <div className="text-xl sm:text-2xl font-black text-cyan-400">{metric.value}</div>
-                        <div className="text-[9px] sm:text-[10px] text-slate-400 font-semibold mt-0.5">{metric.label}</div>
-                      </div>
-                    ))}
-                  </div>
-                </motion.div>
-
-                <motion.div 
-                  whileHover={{ y: -4 }}
-                  className="transform-gpu bg-slate-800/80 backdrop-blur-xl border border-slate-700/80 rounded-3xl p-6 sm:p-8 space-y-6 flex flex-col justify-between shadow-xl"
-                >
-                  <div className="space-y-4">
-                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-600 flex items-center justify-center text-white text-xl font-bold shadow-lg shadow-emerald-500/20">
-                      <ShieldCheck className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-xl font-bold text-white">{siteContent.about.guidesTitle}</h3>
-                    <p className="text-slate-300 text-xs leading-relaxed">
-                      {siteContent.about.guidesDescription}
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-700/80 space-y-2 text-xs">
-                    <div className="font-bold text-emerald-400 flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4" /> {siteContent.about.guidesBadgeTitle}
-                    </div>
-                    <p className="text-slate-400 text-[11px]">{siteContent.about.guidesBadgeDesc}</p>
-                  </div>
-                </motion.div>
               </div>
             </div>
           </section>
@@ -1998,44 +1997,53 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setUserRole('asesor');
-                        setUserName('Thomas González');
-                        setUserEmail('thomas@grupovision.tur.ar');
-                        saveSession({
-                          id: 'usr-asesor-02',
-                          username: 'asesor',
-                          email: 'thomas@grupovision.tur.ar',
-                          name: 'Thomas González',
-                          role: 'asesor',
-                          roleLabel: 'Asesor Comercial Senior',
-                          defaultView: 'advisor-board',
-                          branch: 'Operativa de Montaña',
-                          avatar: 'TG',
-                          description: 'Acceso Kiosco Asesor'
-                        });
+                      disabled={isLoggingIn}
+                      onClick={async () => {
+                        setLoginError(null);
+                        setIsLoggingIn(true);
+                        const session = await authenticateDemo('asesor');
+                        setIsLoggingIn(false);
+                        if (!session) {
+                          setLoginError('No se pudo iniciar sesión demo en el servidor.');
+                          return;
+                        }
+                        setUserRole(session.role);
+                        setUserName(session.name);
+                        setUserEmail(session.email);
+                        saveSession(session);
+                        await syncOperationsStateFromServer();
                         setCurrentView('advisor-board');
                       }}
-                      className="p-2.5 rounded-xl bg-[#00A896]/10 hover:bg-[#00A896]/20 border border-[#00A896]/30 text-teal-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs"
+                      className="p-2.5 rounded-xl bg-[#00A896]/10 hover:bg-[#00A896]/20 border border-[#00A896]/30 text-teal-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs disabled:opacity-60"
                     >
                       🍔 Rol Asesor (Kiosco POS)
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setUserRole('admin');
-                        setUserName('Luis González');
-                        setUserEmail('admin@grupovision.tur.ar');
+                      disabled={isLoggingIn}
+                      onClick={async () => {
+                        setLoginError(null);
+                        setIsLoggingIn(true);
+                        const session = await authenticateDemo('admin');
+                        setIsLoggingIn(false);
+                        if (!session) {
+                          setLoginError('No se pudo iniciar sesión demo en el servidor.');
+                          return;
+                        }
+                        setUserRole(session.role);
+                        setUserName(session.name);
+                        setUserEmail(session.email);
+                        saveSession(session);
+                        await syncOperationsStateFromServer();
                         setCurrentView('admin-board');
                       }}
-                      className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs"
+                      className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs disabled:opacity-60"
                     >
                       ⚙️ Rol Admin General
                     </button>
                   </div>
                 </div>
               )}
-
             {/* Pie de navegación */}
             <div className="pt-4 border-t border-slate-100 text-center">
               <button 
@@ -2149,6 +2157,9 @@ export default function App() {
               onSaveExcursion={handleSaveExcursion}
               onDeleteExcursion={handleDeleteExcursion}
               onResetCatalog={handleResetCatalog}
+              onBackupRestored={syncAllFromServer}
+              canReorder={userRole === 'admin'}
+              onReorderExcursions={handleReorderExcursions}
             />
           )}
 
