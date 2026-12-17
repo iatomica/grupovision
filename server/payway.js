@@ -57,35 +57,48 @@ function httpsRequest(options, postData = null) {
   });
 }
 
-// Resolve Payway numeric payment_method_id and human-readable brand from BIN & cardType
-function resolvePaymentMethod(bin, cardType = 'credit') {
+// Resolve candidate Payway numeric payment_method_ids and human-readable brand from BIN, cardType & environment
+// Payway Argentina (Prisma Production) uses 104 (Mastercard Credit), 105 (Mastercard Debit), 106 (Maestro),
+// 108 (Cabal Debit), 63 (Cabal Credit), 111 (Amex Prisma), 1 (Visa Credit), 31 (Visa Debit), 24 (Naranja).
+// Sandbox/legacy Decidir often uses 15 (Mastercard), 66 (Mastercard Debit), 65 (Amex), 27/67 (Cabal).
+function resolvePaymentMethod(bin, cardType = 'credit', environment = 'sandbox') {
   const cleanBin = String(bin || '').replace(/\D/g, '');
   const isDebit = String(cardType).toLowerCase() === 'debit';
+  const isProd = environment === 'production';
 
   if (cleanBin.startsWith('4')) {
     return isDebit
-      ? { id: 31, brand: 'Visa Débito' }
-      : { id: 1, brand: 'Visa' };
+      ? { id: 31, ids: [31, 1], brand: 'Visa Débito' }
+      : { id: 1, ids: [1, 31], brand: 'Visa' };
   }
   if (/^(5[1-5]|2[2-7])/.test(cleanBin)) {
     return isDebit
-      ? { id: 66, brand: 'Mastercard Débito' }
-      : { id: 15, brand: 'Mastercard' };
+      ? { id: isProd ? 105 : 66, ids: isProd ? [105, 66, 106, 104] : [66, 105, 106, 15], brand: 'Mastercard Débito' }
+      : { id: isProd ? 104 : 15, ids: isProd ? [104, 15, 105] : [15, 104], brand: 'Mastercard' };
   }
   if (/^3[47]/.test(cleanBin)) {
-    return { id: 65, brand: 'American Express' };
+    return { id: isProd ? 111 : 65, ids: isProd ? [111, 65] : [65, 111], brand: 'American Express' };
   }
   if (/^(589562|6043)/.test(cleanBin)) {
-    return { id: 24, brand: 'Tarjeta Naranja' };
+    return { id: 24, ids: [24], brand: 'Tarjeta Naranja' };
   }
-  if (/^(6042|5041|589657)/.test(cleanBin)) {
+  if (/^(6042|5041|589657|5896)/.test(cleanBin)) {
     return isDebit
-      ? { id: 67, brand: 'Cabal Débito' }
-      : { id: 27, brand: 'Cabal' };
+      ? { id: isProd ? 108 : 67, ids: isProd ? [108, 67, 63, 27] : [67, 108, 27], brand: 'Cabal Débito' }
+      : { id: isProd ? 63 : 27, ids: isProd ? [63, 27, 108] : [27, 63], brand: 'Cabal' };
   }
   return isDebit
-    ? { id: 31, brand: 'Débito' }
-    : { id: 1, brand: 'Crédito' };
+    ? { id: 31, ids: isProd ? [31, 105, 66, 106] : [31, 66, 105], brand: 'Débito' }
+    : { id: 1, ids: isProd ? [1, 104, 15] : [1, 15, 104], brand: 'Crédito' };
+}
+
+function isInvalidPaymentMethodIdError(resStatus, resData) {
+  if (resStatus !== 400 || !resData || !Array.isArray(resData.validation_errors)) {
+    return false;
+  }
+  return resData.validation_errors.some(
+    (e) => String(e.param || '').toLowerCase() === 'payment_method_id'
+  );
 }
 
 // Step 1: Tokenize card against Payway API v2 using Public Key
@@ -739,7 +752,8 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
         lastFour = String(req.body.lastFour || cardData?.cardNumber || '').replace(/\D/g, '').slice(-4);
       }
 
-      const method = resolvePaymentMethod(tokenBin, cardType);
+      const method = resolvePaymentMethod(tokenBin, cardType, cfg.environment);
+      const candidateMethodIds = Array.isArray(method.ids) && method.ids.length > 0 ? method.ids : [method.id];
       const effectiveInstallments = String(cardType).toLowerCase() === 'debit'
         ? 1
         : Math.max(1, Number(installments) || 1);
@@ -750,26 +764,50 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
         .replace(/[^a-zA-Z0-9_@.-]/g, '')
         .slice(0, 40) || 'guest';
 
-      const paymentPayload = {
-        site_transaction_id: siteTransactionId,
-        token: activeToken,
-        user_id: safeUserId,
-        payment_method_id: method.id,
-        bin: tokenBin,
-        amount: amountInCents,
-        currency: 'ARS',
-        installments: effectiveInstallments,
-        description: String(bookingData.excursionTitle || 'Excursion Grupo Vision').slice(0, 60),
-        payment_type: 'single',
-        sub_payments: [],
-        fraud_detection: {
-          send_to_cs: String(process.env.PAYWAY_SEND_TO_CS || 'false').toLowerCase() === 'true'
-        }
-      };
+      // STEP 2: Execute REAL charge against Payway API v2 using Private Key.
+      // Only if Payway returns HTTP 400 validation_error on payment_method_id (before touching the card),
+      // safely retry with the next candidate Prisma/Decidir payment_method_id.
+      let paymentRes = null;
+      let payData = null;
+      let usedMethodId = candidateMethodIds[0];
 
-      // STEP 2: Execute REAL charge against Payway API v2 using Private Key
-      const paymentRes = await executePayment(paymentPayload, cfg);
-      const payData = paymentRes.data;
+      for (let attemptIdx = 0; attemptIdx < candidateMethodIds.length; attemptIdx++) {
+        usedMethodId = candidateMethodIds[attemptIdx];
+        let attemptToken = activeToken;
+
+        if (attemptIdx > 0 && cardData) {
+          const reToken = await tokenizeCard(cardData, cfg);
+          if (reToken.success && reToken.token?.id) {
+            attemptToken = reToken.token.id;
+          }
+        }
+
+        const paymentPayload = {
+          site_transaction_id: attemptIdx === 0 ? siteTransactionId : `${siteTransactionId.slice(0, 36)}-${attemptIdx}`,
+          token: attemptToken,
+          user_id: safeUserId,
+          payment_method_id: usedMethodId,
+          bin: tokenBin,
+          amount: amountInCents,
+          currency: 'ARS',
+          installments: effectiveInstallments,
+          description: String(bookingData.excursionTitle || 'Excursion Grupo Vision').slice(0, 60),
+          payment_type: 'single',
+          sub_payments: [],
+          fraud_detection: {
+            send_to_cs: String(process.env.PAYWAY_SEND_TO_CS || 'false').toLowerCase() === 'true'
+          }
+        };
+
+        paymentRes = await executePayment(paymentPayload, cfg);
+        payData = paymentRes.data;
+
+        if (isInvalidPaymentMethodIdError(paymentRes.status, payData) && attemptIdx < candidateMethodIds.length - 1) {
+          console.warn(`[Payway] payment_method_id=${usedMethodId} rejected (400 invalid_param) for brand=${method.brand} env=${cfg.environment}; retrying next candidate...`);
+          continue;
+        }
+        break;
+      }
 
       // Strict approval check: NEVER issue a voucher unless Payway returns HTTP 201 + status === 'approved' + id
       const isStrictlyApproved =
@@ -780,7 +818,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
 
       if (!isStrictlyApproved) {
         const errMsg = extractPaywayErrorMessage(payData, paymentRes.status);
-        console.warn(`[Payway] Payment NOT approved (HTTP ${paymentRes.status}, status=${payData?.status}): ${errMsg}`);
+        console.warn(`[Payway] Payment NOT approved (HTTP ${paymentRes.status}, method=${usedMethodId}, brand=${method.brand}, status=${payData?.status}): ${errMsg}`);
         return res.status(paymentRes.status === 401 ? 502 : 402).json({
           success: false,
           error: errMsg,
