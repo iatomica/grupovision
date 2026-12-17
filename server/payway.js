@@ -941,14 +941,16 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
       const safeTitle = String(bookingData.excursionTitle || 'Excursion Grupo Vision')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-zA-Z0-9 ._-]/g, ' ')
+        .replace(/[^a-zA-Z0-9 -]/g, ' ')
+        .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, 60) || 'Excursion Grupo Vision';
-      const productDesc = `${safeTitle} (${bookingData.guests || 1} pax - ${bookingData.date || ''})`.slice(0, 80);
+        .slice(0, 30) || 'Excursion Grupo Vision';
+      const productDesc = `${safeTitle} - ${bookingData.guests || 1} pax`.slice(0, 45);
 
-      const safeInstallments = Array.isArray(installmentsOptions) && installmentsOptions.length > 0
-        ? installmentsOptions.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 1 && n <= 12)
-        : [1, 3, 6];
+      const envInstallments = process.env.PAYWAY_CHECKOUT_INSTALLMENTS
+        ? process.env.PAYWAY_CHECKOUT_INSTALLMENTS.split(',').map(n => Number(n.trim())).filter(n => Number.isInteger(n) && n >= 1 && n <= 12)
+        : null;
+      const safeInstallments = (envInstallments && envInstallments.length > 0) ? envInstallments : [1];
 
       const checkoutPayload = {
         origin_platform: 'SDK-Node',
@@ -967,7 +969,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
         cancel_url: `${publicBaseUrl}/?payway_qr=cancel`,
         notifications_url: `${publicBaseUrl}/api/payway/webhook`,
         template_id: Number(process.env.PAYWAY_CHECKOUT_TEMPLATE_ID || 1),
-        installments: safeInstallments.length > 0 ? safeInstallments : [1],
+        installments: safeInstallments,
         plan_gobierno: false,
         currency: 'ARS',
         life_time: '00:30'
