@@ -730,9 +730,9 @@ app.delete('/api/bookings/:id', requireAuth(['admin']), (req, res) => {
 });
 
 // ==========================================
-// PAYWAY PAYMENT GATEWAY API (Direct & Tokenized)
+// PAYWAY PAYMENT GATEWAY API (Direct, Tokenized & QR Checkout)
 // ==========================================
-registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions });
+registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions, dataDir: DATA_DIR });
 
 // ==========================================
 // EMAIL NOTIFICATIONS API (Resend)

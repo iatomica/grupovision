@@ -1,5 +1,8 @@
 import https from 'https';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import QRCode from 'qrcode';
 import { sendOperationEmailsAsync } from './mailer.js';
 
 // Read Payway configuration dynamically from environment variables (never hardcoded)
@@ -137,6 +140,40 @@ async function executePayment(paymentPayload, cfg) {
   };
 
   return httpsRequest(options, payloadStr);
+}
+
+// Create Official Payway Checkout Link (used to render scannable Payway QR in Web & Kiosk)
+async function createCheckoutLink(checkoutPayload, cfg) {
+  const payloadStr = JSON.stringify(checkoutPayload);
+  const options = {
+    hostname: cfg.apiHost,
+    port: 443,
+    path: '/api/v1/checkout-payment-button/link',
+    method: 'POST',
+    headers: {
+      apikey: cfg.privateKey,
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache',
+      'Content-Length': Buffer.byteLength(payloadStr)
+    }
+  };
+  return httpsRequest(options, payloadStr);
+}
+
+// Query Payway API v2 for payments matching a siteOperationId / operation_id
+async function fetchPaymentsByOperationId(operationId, cfg) {
+  const options = {
+    hostname: cfg.apiHost,
+    port: 443,
+    path: `/api/v2/payments?siteOperationId=${encodeURIComponent(operationId)}`,
+    method: 'GET',
+    headers: {
+      apikey: cfg.privateKey,
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache'
+    }
+  };
+  return httpsRequest(options);
 }
 
 // Extract readable Spanish error from Payway API responses
@@ -340,12 +377,191 @@ async function getPaymentMethods(cfg) {
   ];
 }
 
-export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions }) {
+export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions, dataDir }) {
+  const QR_SESSIONS_FILE = dataDir ? path.join(dataDir, 'payway-qr-sessions.json') : null;
+  let memoryQrSessions = {};
+
+  function loadQrSessions() {
+    if (!QR_SESSIONS_FILE) return memoryQrSessions;
+    try {
+      if (fs.existsSync(QR_SESSIONS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(QR_SESSIONS_FILE, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          memoryQrSessions = parsed;
+          return parsed;
+        }
+      }
+    } catch (err) {
+      console.warn('[Payway QR] Error reading sessions file:', err.message);
+    }
+    return memoryQrSessions;
+  }
+
+  function persistQrSessions(sessions) {
+    // Prune sessions older than 48h to keep file compact
+    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+    const pruned = {};
+    for (const [k, v] of Object.entries(sessions || {})) {
+      if (v && (!v.createdAtMs || v.createdAtMs >= cutoff)) {
+        pruned[k] = v;
+      }
+    }
+    memoryQrSessions = pruned;
+    if (!QR_SESSIONS_FILE) return;
+    try {
+      const tmp = `${QR_SESSIONS_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(pruned, null, 2), 'utf8');
+      fs.renameSync(tmp, QR_SESSIONS_FILE);
+    } catch (err) {
+      console.warn('[Payway QR] Error persisting sessions file:', err.message);
+    }
+  }
+
+  function resolvePublicBaseUrl(req) {
+    if (process.env.PUBLIC_BASE_URL) {
+      return process.env.PUBLIC_BASE_URL.replace(/\/$/, '');
+    }
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'gv-pay.iatomica.com').split(',')[0].trim();
+    return `${proto}://${host}`;
+  }
+
+  function finalizeQrSessionBooking(session, payData, cfg) {
+    const existingBookings = getBookings();
+    const alreadyCreated = existingBookings.find(
+      (b) =>
+        b.paymentDetails?.operationId === session.operationId ||
+        b.paymentDetails?.siteTransactionId === session.operationId ||
+        (session.bookingId && b.id === session.bookingId)
+    );
+    if (alreadyCreated) {
+      return alreadyCreated;
+    }
+
+    const bookingData = session.bookingData || {};
+    const chargedAmount = Number(session.amount) || Number(bookingData.totalPriceUSD) || 0;
+    const transactionId = String(payData?.id || session.operationId);
+    const authorizationCode = String(
+      payData?.status_details?.card_authorization_code ||
+      payData?.status_details?.ticket ||
+      transactionId
+    );
+    const ticketNumber = payData?.status_details?.ticket ? String(payData.status_details.ticket) : null;
+    const cardBrand = payData?.card_brand || 'Payway QR';
+    const installments = Math.max(1, Number(payData?.installments) || 1);
+    const lastFour = payData?.last_four_digits || '';
+
+    const ticketCode = `GV-${crypto.randomInt(1000, 9999)}`;
+    const bookingId = `b-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const createdAt = new Date().toLocaleString('es-AR', {
+      dateStyle: 'short',
+      timeStyle: 'medium'
+    });
+
+    const paymentDetails = {
+      gateway: 'Payway',
+      channel: 'QR',
+      environment: cfg.environment,
+      siteId: cfg.siteId || null,
+      operationId: session.operationId,
+      siteTransactionId: session.operationId,
+      transactionId,
+      authorizationCode,
+      ticketNumber,
+      paymentLink: session.paymentLink,
+      amount: chargedAmount,
+      currency: 'ARS',
+      installments,
+      cardBrand,
+      lastFour,
+      lastFourDigits: lastFour,
+      status: 'APROBADO',
+      timestamp: payData?.date || new Date().toISOString()
+    };
+
+    const notesParts = [
+      `[Cobrado vía Payway QR (${cfg.environment})]: Op #${session.operationId} | Tx #${transactionId} | Auth: ${authorizationCode} (${cardBrand}${lastFour ? ` ****${lastFour}` : ''}). Cuotas: ${installments}. Emisor: ${session.emittedBy}. Pick-up: ${bookingData.pickupLocation || 'A confirmar'}`,
+      bookingData.notes ? bookingData.notes : null
+    ].filter(Boolean);
+
+    const newBooking = {
+      id: bookingId,
+      code: ticketCode,
+      excursionId: bookingData.excursionId,
+      customerName: bookingData.customerName || 'Pasajero Web',
+      customerEmail: bookingData.customerEmail || '',
+      customerPhone: bookingData.customerPhone || '',
+      excursionTitle: bookingData.excursionTitle || 'Excursión Grupo Visión',
+      date: bookingData.date || new Date().toISOString().split('T')[0],
+      guests: Number(bookingData.guests) || 1,
+      totalPriceUSD: chargedAmount,
+      pickupLocation: bookingData.pickupLocation || 'Oficina Central (San Martín 398)',
+      status: 'CONFIRMADA',
+      ticketType: 'Reserva',
+      priority: session.isAdvisor ? 'ALTA' : 'NORMAL',
+      shiftId: bookingData.shiftId,
+      shiftTime: bookingData.shiftTime,
+      shiftName: bookingData.shiftName,
+      source: session.isAdvisor ? 'mostrador-san-martin-payway' : 'web',
+      paymentMethod: `Payway QR (${installments === 1 ? '1 pago' : `${installments} cuotas`} - Auth: ${authorizationCode})`,
+      paymentDetails,
+      assignedGuide: session.isAdvisor ? 'Asignación Comercial Mostrador' : 'Asignación Automática',
+      assignedVehicle: session.isAdvisor ? 'Minibus Habilitado' : 'Van Receptiva Grupo Visión',
+      operatorNotes: notesParts.join(' | '),
+      emittedBy: session.emittedBy,
+      createdAt,
+      paxBreakdown: bookingData.paxBreakdown || { adults: bookingData.guests || 1 },
+      passengerList: bookingData.passengerList || [
+        { name: bookingData.customerName || 'Titular', type: 'Adulto', dni: '' }
+      ],
+      comments: [
+        {
+          id: `cmt-${Date.now()}`,
+          authorName: 'Pasarela Payway QR',
+          authorEmail: 'pagos@grupovision.tur.ar',
+          avatar: 'https://images.unsplash.com/photo-1556742049-0a67c5574f73?w=100&h=100&fit=crop',
+          content: `Pago aprobado vía QR Payway (${cfg.environment}). Auth: ${authorizationCode} | ID Payway: ${transactionId} | Op: ${session.operationId} | Monto: $${chargedAmount.toLocaleString('es-AR')} ARS (${installments} ${installments === 1 ? 'pago' : 'cuotas'}).`,
+          createdAt: 'Justo ahora'
+        }
+      ],
+      attachments: []
+    };
+
+    const latestBookings = getBookings();
+    saveBookings([newBooking, ...latestBookings]);
+
+    const sessions = loadQrSessions();
+    if (sessions[session.operationId]) {
+      sessions[session.operationId] = {
+        ...sessions[session.operationId],
+        status: 'approved',
+        bookingId: newBooking.id,
+        bookingCode: newBooking.code,
+        approvedAt: new Date().toISOString()
+      };
+      persistQrSessions(sessions);
+    }
+
+    console.log(`[Payway QR] Approved payment #${transactionId} (op=${session.operationId}) & booking ${ticketCode} for ${newBooking.customerName} ($${chargedAmount} ARS)`);
+
+    sendOperationEmailsAsync(newBooking, (emailStatus) => {
+      const currentList = getBookings();
+      const bIdx = currentList.findIndex((b) => b.id === newBooking.id);
+      if (bIdx >= 0) {
+        currentList[bIdx] = { ...currentList[bIdx], emailNotifications: emailStatus };
+        saveBookings(currentList);
+      }
+    });
+
+    return newBooking;
+  }
+
   // 1. GET Payway Public Config (never exposes privateKey)
   app.get('/api/payway/config', (req, res) => {
     const cfg = getPaywayConfig();
     res.json({
       configured: Boolean(cfg.publicKey && cfg.privateKey),
+      qrEnabled: Boolean(cfg.publicKey && cfg.privateKey && cfg.siteId),
       hasPublicKey: Boolean(cfg.publicKey),
       hasPrivateKey: Boolean(cfg.privateKey),
       siteId: cfg.siteId || null,
@@ -682,6 +898,235 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
     } catch (err) {
       console.error('[Payway] Process payment error:', err);
       res.status(500).json({ error: err.message || 'Error al procesar el pago con Payway' });
+    }
+  });
+
+  // 6. POST Create Payway QR Checkout Session (generates official Payway checkout link + local QR)
+  app.post('/api/payway/create-qr-checkout', async (req, res) => {
+    try {
+      const cfg = getPaywayConfig();
+      if (!cfg.publicKey || !cfg.privateKey || !cfg.siteId) {
+        return res.status(503).json({
+          success: false,
+          error: 'Payway QR no está configurado en el servidor (faltan credenciales o PAYWAY_SITE_ID).'
+        });
+      }
+
+      const {
+        bookingData,
+        amount,
+        installmentsOptions = [1, 3, 6],
+        emittedBy = 'Web (Turista)'
+      } = req.body || {};
+
+      if (!bookingData) {
+        return res.status(400).json({ success: false, error: 'Faltan datos de la reserva.' });
+      }
+
+      const isAdvisor = String(emittedBy).toLowerCase().includes('asesor') || String(emittedBy).toLowerCase().includes('kiosco');
+      const rawAmount = amount ?? req.body.amountARS ?? bookingData.totalPriceUSD;
+      const amountCheck = validateBookingAmount(bookingData, rawAmount, isAdvisor, getExcursions);
+      if (!amountCheck.valid) {
+        return res.status(400).json({ success: false, error: amountCheck.error });
+      }
+      const chargedAmount = amountCheck.verifiedAmount;
+
+      const existingBookings = getBookings();
+      const capacityCheck = validateShiftCapacity(bookingData, existingBookings, getExcursions);
+      if (!capacityCheck.available) {
+        return res.status(409).json({ success: false, error: capacityCheck.error });
+      }
+
+      const publicBaseUrl = resolvePublicBaseUrl(req);
+      const safeTitle = String(bookingData.excursionTitle || 'Excursion Grupo Vision')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9 ._-]/g, ' ')
+        .trim()
+        .slice(0, 60) || 'Excursion Grupo Vision';
+      const productDesc = `${safeTitle} (${bookingData.guests || 1} pax - ${bookingData.date || ''})`.slice(0, 80);
+
+      const safeInstallments = Array.isArray(installmentsOptions) && installmentsOptions.length > 0
+        ? installmentsOptions.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 1 && n <= 12)
+        : [1, 3, 6];
+
+      const checkoutPayload = {
+        origin_platform: 'SDK-Node',
+        products: [
+          {
+            id: 1,
+            value: chargedAmount,
+            description: productDesc,
+            quantity: 1
+          }
+        ],
+        total_price: chargedAmount,
+        site: cfg.siteId,
+        public_apikey: cfg.publicKey,
+        success_url: `${publicBaseUrl}/?payway_qr=success`,
+        cancel_url: `${publicBaseUrl}/?payway_qr=cancel`,
+        notifications_url: `${publicBaseUrl}/api/payway/webhook`,
+        template_id: Number(process.env.PAYWAY_CHECKOUT_TEMPLATE_ID || 1),
+        installments: safeInstallments.length > 0 ? safeInstallments : [1],
+        plan_gobierno: false,
+        currency: 'ARS',
+        life_time: '00:30'
+      };
+
+      const linkRes = await createCheckoutLink(checkoutPayload, cfg);
+      const linkData = linkRes.data;
+
+      if (linkRes.status < 200 || linkRes.status >= 300 || !linkData?.payment_link || !linkData?.operation_id) {
+        const errMsg = extractPaywayErrorMessage(linkData, linkRes.status);
+        console.warn(`[Payway QR] Failed to create checkout link (HTTP ${linkRes.status}):`, linkData || linkRes.raw);
+        return res.status(linkRes.status >= 400 ? linkRes.status : 502).json({
+          success: false,
+          error: errMsg,
+          details: linkData || null
+        });
+      }
+
+      const operationId = String(linkData.operation_id);
+      const paymentLink = String(linkData.payment_link);
+      const qrDataUrl = await QRCode.toDataURL(paymentLink, {
+        width: 320,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#0F172A', light: '#FFFFFF' }
+      });
+
+      const createdAtMs = Date.now();
+      const expiresAtMs = createdAtMs + 30 * 60 * 1000;
+
+      const sessions = loadQrSessions();
+      sessions[operationId] = {
+        operationId,
+        paymentLink,
+        bookingData,
+        amount: chargedAmount,
+        emittedBy,
+        isAdvisor,
+        environment: cfg.environment,
+        status: 'pending',
+        createdAtMs,
+        expiresAtMs,
+        createdAt: new Date(createdAtMs).toISOString(),
+        expiresAt: new Date(expiresAtMs).toISOString()
+      };
+      persistQrSessions(sessions);
+
+      console.log(`[Payway QR] Created QR checkout op=${operationId} ($${chargedAmount} ARS, env=${cfg.environment})`);
+
+      res.status(201).json({
+        success: true,
+        operationId,
+        paymentLink,
+        qrDataUrl,
+        amount: chargedAmount,
+        environment: cfg.environment,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        expiresInSeconds: 1800
+      });
+    } catch (err) {
+      console.error('[Payway QR] Error creating QR checkout:', err);
+      res.status(500).json({ success: false, error: err.message || 'Error al generar el código QR de Payway.' });
+    }
+  });
+
+  // 7. GET Poll Payway QR Payment Status (auto-confirms booking & triggers emails when approved)
+  app.get('/api/payway/qr-status/:operationId', async (req, res) => {
+    try {
+      const cfg = getPaywayConfig();
+      const operationId = String(req.params.operationId || '').trim();
+      if (!operationId) {
+        return res.status(400).json({ status: 'error', error: 'operationId requerido' });
+      }
+
+      const sessions = loadQrSessions();
+      const session = sessions[operationId];
+      if (!session) {
+        return res.status(404).json({ status: 'not_found', error: 'Sesión de pago QR no encontrada.' });
+      }
+
+      if (session.status === 'approved') {
+        const existing = getBookings().find(
+          (b) => b.id === session.bookingId || b.paymentDetails?.operationId === operationId
+        );
+        return res.json({ status: 'approved', operationId, booking: existing || null });
+      }
+
+      if (session.expiresAtMs && Date.now() > session.expiresAtMs) {
+        sessions[operationId] = { ...session, status: 'expired' };
+        persistQrSessions(sessions);
+        return res.json({ status: 'expired', operationId });
+      }
+
+      // Query Payway API v2 for real payment confirmation
+      if (cfg.privateKey) {
+        const queryRes = await fetchPaymentsByOperationId(operationId, cfg);
+        const results = Array.isArray(queryRes.data?.results) ? queryRes.data.results : [];
+
+        if (results.length > 0) {
+          const approvedPayment = results.find(p => String(p.status || '').toLowerCase() === 'approved');
+          if (approvedPayment) {
+            const booking = finalizeQrSessionBooking(session, approvedPayment, cfg);
+            return res.json({ status: 'approved', operationId, booking, payment: booking.paymentDetails });
+          }
+
+          const latest = results[0];
+          const latestStatus = String(latest.status || '').toLowerCase();
+          if (latestStatus === 'rejected' || latestStatus === 'annulled' || latestStatus === 'cancelled') {
+            return res.json({
+              status: 'rejected',
+              operationId,
+              error: extractPaywayErrorMessage(latest, 402)
+            });
+          }
+        }
+      }
+
+      return res.json({
+        status: 'pending',
+        operationId,
+        expiresAt: session.expiresAt
+      });
+    } catch (err) {
+      console.error('[Payway QR] Status polling error:', err);
+      res.status(500).json({ status: 'error', error: 'Error consultando estado del pago QR.' });
+    }
+  });
+
+  // 8. POST Payway Checkout Webhook (verifies status against Payway API before finalizing)
+  app.post('/api/payway/webhook', async (req, res) => {
+    try {
+      const cfg = getPaywayConfig();
+      const body = req.body || {};
+      const operationId = String(
+        body.operation_id ||
+        body.site_transaction_id ||
+        body.siteOperationId ||
+        ''
+      ).trim();
+
+      console.log(`[Payway QR Webhook] Received notification for op=${operationId || 'unknown'}`);
+
+      if (operationId && cfg.privateKey) {
+        const sessions = loadQrSessions();
+        const session = sessions[operationId];
+        if (session && session.status !== 'approved') {
+          const queryRes = await fetchPaymentsByOperationId(operationId, cfg);
+          const results = Array.isArray(queryRes.data?.results) ? queryRes.data.results : [];
+          const approvedPayment = results.find(p => String(p.status || '').toLowerCase() === 'approved');
+          if (approvedPayment) {
+            finalizeQrSessionBooking(session, approvedPayment, cfg);
+          }
+        }
+      }
+
+      res.status(200).json({ ok: true });
+    } catch (err) {
+      console.error('[Payway QR Webhook] Error:', err);
+      res.status(200).json({ ok: true });
     }
   });
 }

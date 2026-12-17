@@ -760,6 +760,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   // STEP 4: PAYWAY & COUNTER CONFIRMATION + SUCCESS SCREEN
   // =========================================================================
   const [isPaywayModalOpen, setIsPaywayModalOpen] = useState(false);
+  const [paywayInitialMode, setPaywayInitialMode] = useState<'card' | 'qr'>('card');
   const [isPaywayProcessing, setIsPaywayProcessing] = useState(false);
 
   const [lastCreatedTicket, setLastCreatedTicket] = useState<{
@@ -2514,11 +2515,32 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                       <button
                         type="button"
                         disabled={!isOnline}
-                        onClick={() => setIsPaywayModalOpen(true)}
+                        onClick={() => {
+                          setPaywayInitialMode('card');
+                          setIsPaywayModalOpen(true);
+                        }}
                         className="w-full py-5 bg-gradient-to-r from-[#00A896] via-[#028090] to-[#02c39a] hover:opacity-95 disabled:opacity-40 text-white font-black text-base rounded-2xl shadow-xl shadow-[#00A896]/30 flex items-center justify-center gap-3 cursor-pointer active:scale-[0.99]"
                       >
                         <CreditCard className="w-6 h-6" />
                         <span>{isOnline ? t.payCardCta : t.payCardOffline}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!isOnline}
+                        onClick={() => {
+                          setPaywayInitialMode('qr');
+                          setIsPaywayModalOpen(true);
+                        }}
+                        className="w-full py-4 px-5 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white font-black text-sm rounded-2xl shadow-lg shadow-slate-900/20 flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.99] border border-slate-700"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <QrCode className="w-5 h-5 text-[#00A896]" />
+                          <span>Pagar con QR (Payway)</span>
+                        </span>
+                        <span className="text-[11px] font-normal text-slate-300">
+                          Escaneá desde tu celular y aboná de forma segura sin ingresar tu tarjeta en el kiosco
+                        </span>
                       </button>
 
                       {kioskConfig.allowPayAtCounter && (
@@ -3160,6 +3182,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
           amountARS={finalTotal}
           emittedBy={emittedByLabel}
           kioskMode
+          initialMode={paywayInitialMode}
           onProcessingChange={setIsPaywayProcessing}
           onFallbackToCounter={kioskConfig.allowPayAtCounter ? handleConfirmAtCounter : undefined}
           onCapacityConflict={(msg) => {

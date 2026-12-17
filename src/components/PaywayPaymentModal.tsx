@@ -21,7 +21,11 @@ import {
   User, 
   Sparkles,
   HelpCircle,
-  QrCode
+  QrCode,
+  ExternalLink,
+  Copy,
+  RefreshCw,
+  Check
 } from 'lucide-react';
 import { Booking } from './JiraTicketModal';
 
@@ -56,9 +60,18 @@ interface PaywayPaymentModalProps {
   emittedBy?: string; // 'Web (Turista)' or advisor name
   onSuccess: (booking: Booking) => void;
   kioskMode?: boolean;
+  initialMode?: 'card' | 'qr';
   onProcessingChange?: (isProcessing: boolean) => void;
   onFallbackToCounter?: () => void;
   onCapacityConflict?: (message: string) => void;
+}
+
+interface QrCheckoutSession {
+  operationId: string;
+  paymentLink: string;
+  qrDataUrl: string;
+  expiresAt: string;
+  environment: string;
 }
 
 export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
@@ -69,12 +82,21 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
   emittedBy = 'Web (Turista)',
   onSuccess,
   kioskMode = false,
+  initialMode = 'card',
   onProcessingChange,
   onFallbackToCounter,
   onCapacityConflict
 }) => {
-  // Modal Stages: 'form' | 'processing' | 'success' | 'error'
-  const [stage, setStage] = useState<'form' | 'processing' | 'success' | 'error'>('form');
+  // Modal Stages: 'form' | 'processing' | 'qr-waiting' | 'success' | 'error'
+  const [stage, setStage] = useState<'form' | 'processing' | 'qr-waiting' | 'success' | 'error'>('form');
+  const [paymentMode, setPaymentMode] = useState<'card' | 'qr'>(initialMode);
+
+  // QR Checkout State
+  const [qrSession, setQrSession] = useState<QrCheckoutSession | null>(null);
+  const [isGeneratingQr, setIsGeneratingQr] = useState(false);
+  const [isCheckingQr, setIsCheckingQr] = useState(false);
+  const [qrSecondsLeft, setQrSecondsLeft] = useState<number>(1800);
+  const [copiedQrLink, setCopiedQrLink] = useState(false);
 
   // Contact Info
   const [customerName, setCustomerName] = useState(bookingData.customerName || '');
@@ -113,20 +135,26 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
   // Reset modal state, generate fresh idempotency key on open, and WIPE card data on close (PCI/Kiosk privacy)
   useEffect(() => {
     if (isOpen) {
+      setPaymentMode(initialMode);
       setStage('form');
       setErrorMessage('');
       setIsCapacityError(false);
       setConfirmedBooking(null);
+      setQrSession(null);
+      setIsGeneratingQr(false);
+      setCopiedQrLink(false);
+      setQrSecondsLeft(1800);
       setCheckoutTxId(`GV-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`);
     } else {
       wipeSensitiveCardFields();
+      setQrSession(null);
       onProcessingChange?.(false);
     }
-  }, [isOpen]);
+  }, [isOpen, initialMode]);
 
-  // Notify parent when processing state changes so Kiosk inactivity timer pauses mid-charge
+  // Notify parent when processing or waiting for QR payment so Kiosk inactivity timer pauses
   useEffect(() => {
-    onProcessingChange?.(stage === 'processing');
+    onProcessingChange?.(stage === 'processing' || stage === 'qr-waiting');
   }, [stage, onProcessingChange]);
 
   // Wipe card fields on unmount as extra safeguard
@@ -244,6 +272,130 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
     }
   };
 
+  // Generate Official Payway QR Checkout Link (Sandbox / Prod)
+  const handleGenerateQrCheckout = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isGeneratingQr) return;
+
+    const cleanName = customerName.trim();
+    const cleanEmail = customerEmail.trim();
+    const cleanPhone = customerPhone.trim();
+
+    if (!cleanName || !cleanEmail || !cleanPhone) {
+      alert('Por favor, completá nombre, correo y teléfono del pasajero titular antes de generar el QR.');
+      return;
+    }
+
+    setIsGeneratingQr(true);
+    setErrorMessage('');
+    setIsCapacityError(false);
+
+    try {
+      const res = await fetch('/api/payway/create-qr-checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bookingData: {
+            ...bookingData,
+            customerName: cleanName,
+            customerEmail: cleanEmail,
+            customerPhone: cleanPhone,
+            pickupLocation: pickupLocation.trim() || 'A coordinar en Bariloche'
+          },
+          amount: amountARS,
+          installmentsOptions: [1, 3, 6],
+          emittedBy
+        })
+      });
+
+      const data = await res.json();
+      if (res.ok && data.success && data.qrDataUrl && data.operationId) {
+        setQrSession({
+          operationId: data.operationId,
+          paymentLink: data.paymentLink,
+          qrDataUrl: data.qrDataUrl,
+          expiresAt: data.expiresAt,
+          environment: data.environment || 'sandbox'
+        });
+        setQrSecondsLeft(Number(data.expiresInSeconds) || 1800);
+        setStage('qr-waiting');
+      } else {
+        setErrorMessage(data.error || 'No se pudo generar el código QR de Payway.');
+        setIsCapacityError(res.status === 409);
+        setStage('error');
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Error de conexión al generar el código QR de Payway.');
+      setStage('error');
+    } finally {
+      setIsGeneratingQr(false);
+    }
+  };
+
+  // In Kiosk mode with QR selected & passenger info prefilled, auto-generate QR immediately
+  useEffect(() => {
+    if (
+      isOpen &&
+      kioskMode &&
+      initialMode === 'qr' &&
+      stage === 'form' &&
+      !qrSession &&
+      !isGeneratingQr &&
+      customerName.trim() &&
+      customerEmail.trim() &&
+      customerPhone.trim()
+    ) {
+      handleGenerateQrCheckout();
+    }
+  }, [isOpen, kioskMode, initialMode, stage, qrSession, isGeneratingQr, customerName, customerEmail, customerPhone]);
+
+  // Poll Payway QR payment status every 3s while in qr-waiting
+  const checkQrStatusNow = async (opId: string) => {
+    setIsCheckingQr(true);
+    try {
+      const res = await fetch(`/api/payway/qr-status/${encodeURIComponent(opId)}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (data.status === 'approved' && data.booking) {
+        setConfirmedBooking(data.booking);
+        setStage('success');
+        onSuccess(data.booking);
+      } else if (data.status === 'rejected') {
+        setErrorMessage(data.error || 'El pago con QR fue rechazado por Payway.');
+        setStage('error');
+      } else if (data.status === 'expired') {
+        setErrorMessage('El código QR expiró tras 30 minutos. Generá uno nuevo para completar la reserva.');
+        setStage('error');
+      }
+    } catch {
+      // ignore transient poll errors
+    } finally {
+      setIsCheckingQr(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || stage !== 'qr-waiting' || !qrSession?.operationId) return;
+    const interval = setInterval(() => {
+      checkQrStatusNow(qrSession.operationId);
+    }, 3500);
+    return () => clearInterval(interval);
+  }, [isOpen, stage, qrSession?.operationId]);
+
+  // Countdown timer for active QR session
+  useEffect(() => {
+    if (!isOpen || stage !== 'qr-waiting') return;
+    const timer = setInterval(() => {
+      setQrSecondsLeft(prev => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isOpen, stage]);
+
+  const formatCountdown = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
   // WhatsApp Voucher Share
   const handleShareWhatsApp = () => {
     if (!confirmedBooking) return;
@@ -292,10 +444,13 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
           </div>
 
           {/* ========================================================================= */}
-          {/* STAGE: FORMULARIO DE COBRO */}
+          {/* STAGE: FORMULARIO DE COBRO (TARJETA O QR PAYWAY) */}
           {/* ========================================================================= */}
           {stage === 'form' && (
-            <form onSubmit={handleSubmitPayment} className="p-6 space-y-6">
+            <form
+              onSubmit={paymentMode === 'qr' ? handleGenerateQrCheckout : handleSubmitPayment}
+              className="p-6 space-y-5"
+            >
               {/* Excursion & Pricing Summary Card */}
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
@@ -333,6 +488,34 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                     <span className="truncate text-[11px]">{emittedBy.slice(0, 14)}</span>
                   </div>
                 </div>
+              </div>
+
+              {/* Payment Method Selector: Card vs Payway QR */}
+              <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMode('card')}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    paymentMode === 'card'
+                      ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CreditCard className={`w-4 h-4 ${paymentMode === 'card' ? 'text-[#00A896]' : 'text-slate-400'}`} />
+                  <span>Tarjeta (Directo)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMode('qr')}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    paymentMode === 'qr'
+                      ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <QrCode className={`w-4 h-4 ${paymentMode === 'qr' ? 'text-[#00A896]' : 'text-slate-400'}`} />
+                  <span>Pagar con QR (Payway)</span>
+                </button>
               </div>
 
               {/* Passenger Contact Information */}
@@ -392,7 +575,8 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                 </div>
               </div>
 
-              {/* Payway Card Details */}
+              {/* Payway Card Details (ONLY when paymentMode === 'card') */}
+              {paymentMode === 'card' ? (
               <div className="space-y-3 pt-2 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <h5 className="text-xs font-bold uppercase tracking-wider font-mono text-slate-900 flex items-center gap-1.5">
@@ -551,6 +735,17 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                   </div>
                 </div>
               </div>
+              ) : (
+                <div className="p-4 rounded-2xl bg-teal-50/60 border border-teal-200/80 space-y-2 text-xs text-slate-700">
+                  <div className="flex items-center gap-2 font-extrabold text-teal-900">
+                    <QrCode className="w-4 h-4 text-[#00A896]" />
+                    <span>2. Pago desde tu celular escaneando QR oficial de Payway</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Generaremos un código QR exclusivo de <strong>Payway Checkout</strong> para esta excursión (válido por 30 minutos). Podés escanearlo con la cámara de tu teléfono y completar el pago sin ingresar datos de tarjeta en esta pantalla.
+                  </p>
+                </div>
+              )}
 
               {/* Security Banner */}
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center gap-2.5 text-xs text-emerald-800">
@@ -570,15 +765,132 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                   Cancelar
                 </button>
 
-                <button
-                  type="submit"
-                  className="flex-1 px-6 py-3.5 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white font-black text-sm shadow-lg shadow-[#00A896]/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Lock className="w-4 h-4" />
-                  <span>Pagar ${amountARS.toLocaleString('es-AR')} ARS con Payway</span>
-                </button>
+                {paymentMode === 'card' ? (
+                  <button
+                    type="submit"
+                    className="flex-1 px-6 py-3.5 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white font-black text-sm shadow-lg shadow-[#00A896]/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Lock className="w-4 h-4" />
+                    <span>Pagar ${amountARS.toLocaleString('es-AR')} ARS con Payway</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={isGeneratingQr}
+                    className="flex-1 px-6 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-black text-sm shadow-lg shadow-slate-900/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4 text-[#00A896]" />
+                    <span>{isGeneratingQr ? 'Generando QR Payway...' : `Generar QR de Pago ($${amountARS.toLocaleString('es-AR')} ARS)`}</span>
+                  </button>
+                )}
               </div>
             </form>
+          )}
+
+          {/* ========================================================================= */}
+          {/* STAGE: QR PAYWAY GENERADO — ESPERANDO ESCANEO Y PAGO */}
+          {/* ========================================================================= */}
+          {stage === 'qr-waiting' && qrSession && (
+            <div className="p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row items-center gap-6 bg-slate-50 border border-slate-200 rounded-3xl p-5">
+                {/* Scannable Payway Checkout QR */}
+                <div className="bg-white p-3.5 rounded-2xl border-2 border-[#00A896]/40 shadow-lg shrink-0 flex flex-col items-center gap-2">
+                  <img
+                    src={qrSession.qrDataUrl}
+                    alt="Código QR de Pago Payway"
+                    className="w-52 h-52 sm:w-56 sm:h-56 object-contain"
+                  />
+                  <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-[#028090] border border-teal-200 font-mono text-[10px] font-bold uppercase">
+                    Payway {qrSession.environment === 'sandbox' ? 'Sandbox' : 'Oficial'} · QR
+                  </span>
+                </div>
+
+                {/* Instructions & Live Polling Status */}
+                <div className="flex-1 space-y-3.5 text-center sm:text-left">
+                  <div>
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#00A896] block">
+                      Escaneá con la cámara de tu celular
+                    </span>
+                    <h4 className="text-lg font-black text-slate-900 leading-tight mt-0.5">
+                      {bookingData.excursionTitle}
+                    </h4>
+                    <div className="text-2xl font-black text-[#00A896] font-mono mt-1">
+                      ${amountARS.toLocaleString('es-AR')} <span className="text-xs font-semibold text-slate-500">ARS</span>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-white border border-slate-200 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-center sm:justify-start gap-2 text-slate-800 font-bold">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                      <span>Esperando acreditación de Payway...</span>
+                    </div>
+                    <div className="flex items-center justify-center sm:justify-between text-[11px] font-mono text-slate-500 gap-2">
+                      <span>Expira en: <strong className="text-slate-800">{formatCountdown(qrSecondsLeft)}</strong></span>
+                      <span className="truncate max-w-[140px]" title={qrSession.operationId}>Op: {qrSession.operationId.slice(-10)}</span>
+                    </div>
+                  </div>
+
+                  {/* Direct Link & Copy Actions (great for testing on desktop or sharing via WhatsApp) */}
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                    <a
+                      href={qrSession.paymentLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3.5 py-2 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Abrir Checkout Payway</span>
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(qrSession.paymentLink);
+                        setCopiedQrLink(true);
+                        setTimeout(() => setCopiedQrLink(false), 2500);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedQrLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedQrLink ? 'Link copiado' : 'Copiar link'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isCheckingQr}
+                      onClick={() => checkQrStatusNow(qrSession.operationId)}
+                      className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isCheckingQr ? 'animate-spin text-[#00A896]' : ''}`} />
+                      <span>Verificar pago</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQrSession(null);
+                    setPaymentMode('card');
+                    setStage('form');
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>Cambiar a pago con Tarjeta</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-bold text-xs cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
           )}
 
           {/* ========================================================================= */}
@@ -734,10 +1046,13 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setStage('form')}
+                    onClick={() => {
+                      setQrSession(null);
+                      setStage('form');
+                    }}
                     className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs shadow-md transition-all cursor-pointer"
                   >
-                    Reintentar con otra tarjeta
+                    {paymentMode === 'qr' ? 'Reintentar / Generar nuevo QR' : 'Reintentar con otra tarjeta'}
                   </button>
                 )}
 

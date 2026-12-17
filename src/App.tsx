@@ -412,8 +412,20 @@ export default function App() {
   };
 
   // Sync fresh excursions, site content, bookings and operations state on mount
+  const [paywayQrReturnStatus, setPaywayQrReturnStatus] = useState<'success' | 'cancel' | null>(null);
+
   useEffect(() => {
     syncAllFromServer();
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const qrStatus = params.get('payway_qr');
+      if (qrStatus === 'success' || qrStatus === 'cancel') {
+        setPaywayQrReturnStatus(qrStatus);
+        params.delete('payway_qr');
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
   }, []);
 
   // Live polling for Admin & Advisor panels so online Payway payments arrive immediately without F5
@@ -531,6 +543,7 @@ export default function App() {
   const [modalStep, setModalStep] = useState<1 | 2 | 3>(1);
   const [isExcursionModalOpen, setIsExcursionModalOpen] = useState(false);
   const [isPaywayModalOpen, setIsPaywayModalOpen] = useState(false);
+  const [paywayInitialMode, setPaywayInitialMode] = useState<'card' | 'qr'>('card');
   const [isBannerCollapsed, setIsBannerCollapsed] = useState(false);
   const [isOfficeModalOpen, setIsOfficeModalOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -3193,11 +3206,28 @@ export default function App() {
                           whileHover={{ scale: 1.02 }}
                           whileTap={{ scale: 0.98 }}
                           type="button"
-                          onClick={() => setIsPaywayModalOpen(true)}
+                          onClick={() => {
+                            setPaywayInitialMode('card');
+                            setIsPaywayModalOpen(true);
+                          }}
                           className="w-full bg-gradient-to-r from-[#00A896] via-[#028090] to-slate-900 hover:opacity-95 text-white font-black py-4 px-6 rounded-2xl flex items-center justify-center gap-2.5 text-sm transition-all shadow-xl shadow-[#00A896]/25 cursor-pointer border border-emerald-400/30"
                         >
                           <CreditCard className="w-5 h-5 text-emerald-300" />
                           <span>Pagar Online con Tarjeta ({totalPax} pax · {rateText})</span>
+                        </motion.button>
+
+                        <motion.button
+                          whileHover={{ scale: 1.01 }}
+                          whileTap={{ scale: 0.99 }}
+                          type="button"
+                          onClick={() => {
+                            setPaywayInitialMode('qr');
+                            setIsPaywayModalOpen(true);
+                          }}
+                          className="w-full bg-slate-900 hover:bg-slate-800 text-white font-extrabold py-3.5 px-6 rounded-2xl flex items-center justify-center gap-2.5 text-sm transition-all shadow-lg shadow-slate-900/20 cursor-pointer border border-slate-700"
+                        >
+                          <QrCode className="w-5 h-5 text-[#00A896]" />
+                          <span>Pagar con QR · Payway ({rateText})</span>
                         </motion.button>
 
                         <motion.a 
@@ -3239,10 +3269,53 @@ export default function App() {
       </AnimatePresence>
 
       {/* PAYWAY DIRECT PAYMENT GATEWAY MODAL (FOR UNREGISTERED GUEST TRAVELERS) */}
+      <AnimatePresence>
+        {paywayQrReturnStatus && (
+          <motion.div
+            initial={{ opacity: 0, y: -16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -16 }}
+            className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-lg"
+          >
+            <div className={`p-4 rounded-2xl shadow-2xl border flex items-start justify-between gap-3 ${
+              paywayQrReturnStatus === 'success'
+                ? 'bg-emerald-950/95 border-emerald-500/40 text-emerald-50'
+                : 'bg-amber-950/95 border-amber-500/40 text-amber-50'
+            }`}>
+              <div className="flex items-start gap-2.5 text-xs">
+                {paywayQrReturnStatus === 'success'
+                  ? <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                  : <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />}
+                <div>
+                  <div className="font-black text-sm">
+                    {paywayQrReturnStatus === 'success'
+                      ? '¡Pago Payway QR completado!'
+                      : 'Operación QR cancelada'}
+                  </div>
+                  <p className="text-[11px] opacity-90 mt-0.5">
+                    {paywayQrReturnStatus === 'success'
+                      ? 'Estamos confirmando tu reserva y enviando el voucher a tu correo electrónico.'
+                      : 'No se realizó ningún cargo. Podés generar un nuevo QR o pagar con tarjeta cuando quieras.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaywayQrReturnStatus(null)}
+                className="p-1 rounded-lg hover:bg-white/10 text-white/80 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {isPaywayModalOpen && activeExcursion && (
         <PaywayPaymentModal
           isOpen={isPaywayModalOpen}
           onClose={() => setIsPaywayModalOpen(false)}
+          initialMode={paywayInitialMode}
           bookingData={{
             excursionId: activeExcursion.id,
             excursionTitle: activeExcursion.title,
