@@ -28,6 +28,7 @@ import {
   Check
 } from 'lucide-react';
 import { Booking } from './JiraTicketModal';
+import { getAuthHeaders } from '../data/authUsers';
 
 export interface PaywayBookingData {
   excursionId?: string;
@@ -245,7 +246,7 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
 
       const res = await fetch('/api/payway/process-payment', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify(payload)
       });
 
@@ -293,7 +294,7 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
     try {
       const res = await fetch('/api/payway/create-qr-checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({
           bookingData: {
             ...bookingData,
@@ -449,6 +450,7 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
           {stage === 'form' && (
             <form
               onSubmit={paymentMode === 'qr' ? handleGenerateQrCheckout : handleSubmitPayment}
+              autoComplete="off"
               className="p-6 space-y-5"
             >
               {/* Excursion & Pricing Summary Card */}
@@ -618,6 +620,10 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                     <div className="relative">
                       <input
                         type="text"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        spellCheck={false}
                         required
                         maxLength={19}
                         placeholder="4507 9900 0000 4905"
@@ -636,6 +642,9 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                     <label className="block font-medium text-slate-700 mb-1">Nombre como figura en la Tarjeta *</label>
                     <input
                       type="text"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      spellCheck={false}
                       required
                       placeholder="JUAN PEREZ"
                       value={cardHolderName}
@@ -661,6 +670,10 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                       <label className="block font-medium text-slate-700 mb-1">Número Documento *</label>
                       <input
                         type="text"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        spellCheck={false}
                         required
                         placeholder="30111222"
                         value={docNumber}
@@ -707,6 +720,10 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                     <label className="block font-medium text-slate-700 mb-1">CVV *</label>
                     <input
                       type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      spellCheck={false}
                       required
                       maxLength={4}
                       placeholder="123"

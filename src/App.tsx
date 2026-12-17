@@ -66,7 +66,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { EXCURSIONS_DATA, Excursion } from './data/excursionsData';
-import { authenticate, authenticateDemo, saveSession, getSavedSession, clearSession } from './data/authUsers';
+import { authenticate, authenticateDemo, saveSession, getSavedSession, clearSession, getAuthHeaders } from './data/authUsers';
 import { 
   LanguageCode, 
   LANGUAGES, 
@@ -78,11 +78,12 @@ import {
 } from './data/translations';
 import { loadExcursions, saveSingleExcursion, deleteSingleExcursion, reorderExcursionsAsync, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
 import { JiraTicketModal, Booking, TicketComment } from './components/JiraTicketModal';
-import { loadBookings, fetchBookingsAsync, saveBookingAsync, deleteBookingAsync } from './utils/bookingsStorage';
+import { loadBookings, fetchBookingsAsync, saveBookingAsync, deleteBookingAsync, clearBookingsLocal } from './utils/bookingsStorage';
 import {
   DEFAULT_KIOSK_PIN,
   KioskPinsMap,
   loadKioskPinsLocal,
+  clearKioskPinsLocal,
   fetchKioskPinsAsync,
   updateUserKioskPinAsync,
   getEffectiveKioskPin
@@ -373,7 +374,7 @@ export default function App() {
       }
     });
     fetchBookingsAsync(INITIAL_BOOKINGS).then(freshBookings => {
-      if (freshBookings && freshBookings.length > 0) {
+      if (Array.isArray(freshBookings)) {
         knownBookingIdsRef.current = new Set(freshBookings.map(b => b.id));
         bookingsHydratedRef.current = true;
         setBookings(freshBookings);
@@ -390,7 +391,7 @@ export default function App() {
     ]);
     if (freshExcursions && freshExcursions.length > 0) setExcursionsList(freshExcursions);
     if (freshContent && freshContent.about) setSiteContent(freshContent);
-    if (freshBookings && freshBookings.length > 0) {
+    if (Array.isArray(freshBookings)) {
       knownBookingIdsRef.current = new Set(freshBookings.map(b => b.id));
       bookingsHydratedRef.current = true;
       setBookings(freshBookings);
@@ -435,7 +436,9 @@ export default function App() {
     let cancelled = false;
     const syncBookingsFromServer = async () => {
       try {
-        const res = await fetch('/api/bookings', { cache: 'no-store' });
+        const authHeaders = getAuthHeaders();
+        if (!authHeaders.Authorization) return;
+        const res = await fetch('/api/bookings', { cache: 'no-store', headers: authHeaders });
         if (!res.ok || cancelled) return;
         const freshList: Booking[] = await res.json();
         if (!Array.isArray(freshList) || cancelled) return;
@@ -590,13 +593,18 @@ export default function App() {
   const [pinSavedEmail, setPinSavedEmail] = useState<string | null>(null);
 
   const refreshKioskPinsFromServer = useCallback(async () => {
+    if (!getAuthHeaders().Authorization) return;
     const remotePins = await fetchKioskPinsAsync();
-    setKioskPins(remotePins);
+    if (Object.keys(remotePins).length > 0) {
+      setKioskPins(remotePins);
+    }
   }, []);
 
   useEffect(() => {
-    refreshKioskPinsFromServer();
-  }, [refreshKioskPinsFromServer]);
+    if (userRole === 'admin') {
+      refreshKioskPinsFromServer();
+    }
+  }, [userRole, refreshKioskPinsFromServer]);
 
   const handleAdminAssignKioskPin = async (staffEmail: string, staffName: string, nextPin: string) => {
     const cleanPin = nextPin.replace(/\D/g, '').slice(0, 4);
@@ -736,7 +744,10 @@ export default function App() {
     setUserEmail(authenticatedUser.email);
     saveSession(authenticatedUser);
 
-    await syncOperationsStateFromServer();
+    await syncAllFromServer();
+    if (authenticatedUser.role === 'admin') {
+      await refreshKioskPinsFromServer();
+    }
 
     appendActivityLog({
       user: `${authenticatedUser.name} (${authenticatedUser.roleLabel})`,
@@ -752,11 +763,18 @@ export default function App() {
 
   const handleLogout = () => {
     clearSession();
+    clearBookingsLocal();
+    clearKioskPinsLocal();
+    knownBookingIdsRef.current = new Set();
+    bookingsHydratedRef.current = false;
+    setKioskPins({});
+    setBookings([]);
     setUserRole(null);
     setUserName('');
     setUserEmail('');
     setLoginError(null);
     setCurrentView('landing');
+    syncAllFromServer();
   };
 
   // Move Booking Status (Strict rule: ONLY admin can move backward!)
@@ -2024,7 +2042,7 @@ export default function App() {
                         setUserName(session.name);
                         setUserEmail(session.email);
                         saveSession(session);
-                        await syncOperationsStateFromServer();
+                        await syncAllFromServer();
                         setCurrentView('advisor-board');
                       }}
                       className="p-2.5 rounded-xl bg-[#00A896]/10 hover:bg-[#00A896]/20 border border-[#00A896]/30 text-teal-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs disabled:opacity-60"
@@ -2047,7 +2065,8 @@ export default function App() {
                         setUserName(session.name);
                         setUserEmail(session.email);
                         saveSession(session);
-                        await syncOperationsStateFromServer();
+                        await syncAllFromServer();
+                        await refreshKioskPinsFromServer();
                         setCurrentView('admin-board');
                       }}
                       className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-900 text-xs font-bold text-center transition-all cursor-pointer shadow-2xs disabled:opacity-60"
@@ -2535,13 +2554,13 @@ export default function App() {
               onPaywayBookingConfirmed={handlePaywayBookingConfirmed}
               onOpenTicketDetails={(b) => setSelectedTicket(b)}
               currentUserName={userName || 'Asesor Comercial'}
+              currentUserEmail={userEmail}
               assignedKioskPin={getEffectiveKioskPin(userEmail, kioskPins)}
               onRefreshKioskPins={refreshKioskPinsFromServer}
               onGoToHomeSite={() => setCurrentView('landing')}
               onLogout={handleLogout}
               onRefreshCatalog={() => {
                 refreshCatalogFromServer();
-                refreshKioskPinsFromServer();
               }}
             />
           </KioskErrorBoundary>

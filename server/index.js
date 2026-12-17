@@ -342,8 +342,110 @@ function saveOperationsState(state) {
 }
 
 // Middleware
-app.use(cors());
+app.set('trust proxy', 1);
+
+const ALLOWED_ORIGINS = new Set([
+  'https://grupovision.tur.ar',
+  'https://www.grupovision.tur.ar',
+  'https://grupovision.iatomica.com',
+  'https://gv-pay.iatomica.com',
+  'https://gv-uat.iatomica.com',
+  'http://localhost:3000',
+  'http://localhost:3001',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:3001',
+  ...(process.env.PUBLIC_APP_URL ? [process.env.PUBLIC_APP_URL.replace(/\/$/, '')] : []),
+  ...(process.env.PUBLIC_BASE_URL ? [process.env.PUBLIC_BASE_URL.replace(/\/$/, '')] : []),
+  ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean) : [])
+]);
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || ALLOWED_ORIGINS.has(origin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true
+}));
 app.use(express.json({ limit: '10mb' }));
+
+// Lightweight in-memory rate limiter (proxy-aware via trust proxy, zero extra deps)
+function createRateLimiter({ windowMs, max, maxFn, keyPrefix, message }) {
+  const buckets = new Map();
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [k, b] of buckets.entries()) {
+      if (now >= b.resetAt) buckets.delete(k);
+    }
+  }, Math.min(windowMs, 5 * 60 * 1000));
+  if (cleanupTimer.unref) cleanupTimer.unref();
+
+  return (req, res, next) => {
+    const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const limit = typeof maxFn === 'function' ? maxFn(req) : max;
+    const key = `${keyPrefix}:${ip}`;
+    const now = Date.now();
+    let bucket = buckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      buckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, limit - bucket.count)));
+    if (bucket.count > limit) {
+      const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({
+        success: false,
+        error: message || 'Demasiados intentos. Esperá unos minutos antes de volver a intentar.'
+      });
+    }
+    next();
+  };
+}
+
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  keyPrefix: 'auth',
+  message: 'Demasiados intentos de inicio de sesión. Esperá 15 minutos.'
+});
+
+const pinVerifyLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 12,
+  keyPrefix: 'kiosk-pin',
+  message: 'Demasiados intentos de PIN. Esperá unos minutos.'
+});
+
+const paymentLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 10,
+  maxFn: (req) => {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+    const session = verifyAuthToken(token);
+    if (session && ['admin', 'operador', 'asesor'].includes(session.role)) {
+      return 40; // Generous limit for shared office / Kiosk tablet Wi-Fi
+    }
+    return 10; // Anti-carding protection for anonymous web checkout
+  },
+  keyPrefix: 'payway',
+  message: 'Demasiados intentos de pago desde esta conexión. Esperá unos minutos o consultá por WhatsApp.'
+});
 
 // Prevent browsers or reverse proxies from caching API responses (prices, CMS, bookings)
 app.use('/api', (req, res, next) => {
@@ -393,7 +495,7 @@ const uploadAttachment = multer({
 // ==========================================
 // AUTH API
 // ==========================================
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', authLimiter, (req, res) => {
   const { identifier, password } = req.body || {};
   const cleanId = typeof identifier === 'string' ? identifier.trim().toLowerCase() : '';
   const cleanPass = typeof password === 'string' ? password.trim() : '';
@@ -425,7 +527,7 @@ app.get('/api/auth/me', requireAuth(), (req, res) => {
 });
 
 // Demo quick-login endpoint STRICTLY restricted to test/localhost hostnames (never prod)
-app.post('/api/auth/demo-login', (req, res) => {
+app.post('/api/auth/demo-login', authLimiter, (req, res) => {
   const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0].toLowerCase();
   const isAllowedTestHost =
     hostHeader === 'gv-pay.iatomica.com' ||
@@ -456,14 +558,38 @@ app.get('/api/health', (_req, res) => {
 });
 
 // ==========================================
-// KIOSK STAFF PINS API (Per-User Assigned / Reset by Admin)
+// KIOSK STAFF PINS API (Admin-only list, server-side verify)
 // ==========================================
-app.get('/api/kiosk-pins', (_req, res) => {
+app.get('/api/kiosk-pins', requireAuth(['admin']), (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
     res.json(getKioskPins());
   } catch (err) {
     res.status(500).json({ error: 'Error al obtener PINs de kiosco' });
+  }
+});
+
+app.post('/api/kiosk-pins/verify', requireAuth(['admin', 'operador', 'asesor']), pinVerifyLimiter, (req, res) => {
+  try {
+    const targetEmail = String(req.body?.email || req.authUser?.email || '').trim().toLowerCase();
+    const attempt = String(req.body?.pin ?? '').replace(/\D/g, '');
+    if (!/^\d{4}$/.test(attempt)) {
+      return res.status(400).json({ ok: false, error: 'El PIN debe tener 4 dígitos numéricos.' });
+    }
+    const pins = getKioskPins();
+    const expected = (targetEmail && pins[targetEmail] && /^\d{4}$/.test(pins[targetEmail]))
+      ? pins[targetEmail]
+      : '1234';
+    const aBuf = Buffer.from(attempt);
+    const eBuf = Buffer.from(expected);
+    const matches = aBuf.length === eBuf.length && crypto.timingSafeEqual(aBuf, eBuf);
+    if (!matches) {
+      return res.status(401).json({ ok: false, error: 'PIN incorrecto.' });
+    }
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error('[Server] Error verifying kiosk PIN:', err);
+    return res.status(500).json({ ok: false, error: 'Error al verificar PIN de kiosco.' });
   }
 });
 
@@ -648,10 +774,38 @@ app.post('/api/site-content/reset', requireAuth(['admin']), (req, res) => {
 // BOOKINGS API (Persistent storage across redeploys & clients)
 // ==========================================
 
-// GET all bookings
-app.get('/api/bookings', (req, res) => {
+// ==========================================
+// PUBLIC AVAILABILITY API (Zero PII - capacity calculation only)
+// ==========================================
+app.get('/api/availability', (_req, res) => {
   try {
     const bookings = getBookings();
+    const slots = bookings
+      .filter(b => b && b.status !== 'CANCELADO')
+      .map(b => ({
+        id: b.id,
+        excursionId: b.excursionId,
+        excursionTitle: b.excursionTitle,
+        date: b.date,
+        shiftId: b.shiftId,
+        shiftTime: b.shiftTime,
+        guests: Number(b.guests) || 1,
+        status: b.status
+      }));
+    res.json(slots);
+  } catch (err) {
+    res.status(500).json({ error: 'Error al obtener disponibilidad' });
+  }
+});
+
+// GET all bookings (Authenticated only - travelers see only their own bookings)
+app.get('/api/bookings', requireAuth(['admin', 'operador', 'asesor', 'traveler']), (req, res) => {
+  try {
+    const bookings = getBookings();
+    if (req.authUser.role === 'traveler') {
+      const userEmail = String(req.authUser.email || '').trim().toLowerCase();
+      return res.json(bookings.filter(b => String(b.customerEmail || '').trim().toLowerCase() === userEmail));
+    }
     res.json(bookings);
   } catch (err) {
     res.status(500).json({ error: 'Error al obtener reservas' });
@@ -732,7 +886,7 @@ app.delete('/api/bookings/:id', requireAuth(['admin']), (req, res) => {
 // ==========================================
 // PAYWAY PAYMENT GATEWAY API (Direct, Tokenized & QR Checkout)
 // ==========================================
-registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions, dataDir: DATA_DIR });
+registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions, dataDir: DATA_DIR, paymentLimiter });
 
 // ==========================================
 // EMAIL NOTIFICATIONS API (Resend)

@@ -390,7 +390,8 @@ async function getPaymentMethods(cfg) {
   ];
 }
 
-export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions, dataDir }) {
+export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions, dataDir, paymentLimiter }) {
+  const applyPayLimit = typeof paymentLimiter === 'function' ? paymentLimiter : (_req, _res, next) => next();
   const QR_SESSIONS_FILE = dataDir ? path.join(dataDir, 'payway-qr-sessions.json') : null;
   let memoryQrSessions = {};
 
@@ -646,7 +647,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
   });
 
   // 4. POST Tokenize Card
-  app.post('/api/payway/tokenize', async (req, res) => {
+  app.post('/api/payway/tokenize', applyPayLimit, async (req, res) => {
     try {
       const cfg = getPaywayConfig();
       if (!cfg.publicKey) {
@@ -669,7 +670,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
   });
 
   // 5. POST Process Payment (Strict 2-Step Real Payway API v2 Charge -> Booking)
-  app.post('/api/payway/process-payment', async (req, res) => {
+  app.post('/api/payway/process-payment', applyPayLimit, async (req, res) => {
     try {
       const cfg = getPaywayConfig();
       if (!cfg.publicKey || !cfg.privateKey) {
@@ -940,7 +941,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
   });
 
   // 6. POST Create Payway QR Checkout Session (generates official Payway checkout link + local QR)
-  app.post('/api/payway/create-qr-checkout', async (req, res) => {
+  app.post('/api/payway/create-qr-checkout', applyPayLimit, async (req, res) => {
     try {
       const cfg = getPaywayConfig();
       if (!cfg.publicKey || !cfg.privateKey || !cfg.siteId) {

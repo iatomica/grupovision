@@ -57,6 +57,7 @@ import {
   getDayLiveCapacity,
   getNextAvailableDeparture
 } from '../utils/calendarCapacity';
+import { verifyKioskPinAsync } from '../utils/kioskPinsStorage';
 import { KIOSK_TRANSLATIONS, KioskLang } from '../data/kioskTranslations';
 import {
   getExcursionPrice,
@@ -225,6 +226,7 @@ interface AdvisorDashboardProps {
   onPaywayBookingConfirmed?: (confirmedBooking: Booking) => void;
   onOpenTicketDetails: (booking: Booking) => void;
   currentUserName?: string;
+  currentUserEmail?: string;
   assignedKioskPin?: string;
   onRefreshKioskPins?: () => void;
   onGoToHomeSite?: () => void;
@@ -239,6 +241,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   onPaywayBookingConfirmed,
   onOpenTicketDetails,
   currentUserName = 'Asesor Comercial',
+  currentUserEmail = '',
   assignedKioskPin = '1234',
   onRefreshKioskPins,
   onGoToHomeSite,
@@ -790,6 +793,8 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pinEntry, setPinEntry] = useState('');
   const [pinError, setPinError] = useState(false);
+  const [pinErrorMsg, setPinErrorMsg] = useState('');
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
   const [isStaffDrawerOpen, setIsStaffDrawerOpen] = useState(false);
   const [staffTab, setStaffTab] = useState<'config' | 'discount' | 'history'>('config');
   const [historySearch, setHistorySearch] = useState('');
@@ -817,9 +822,9 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
         setLogoHoldProgress(pct);
         if (elapsed >= LOGO_HOLD_DURATION_MS) {
           cancelLogoHold();
-          onRefreshKioskPins?.();
           setPinEntry('');
           setPinError(false);
+          setPinErrorMsg('');
           setIsPinModalOpen(true);
         }
       }, 80);
@@ -835,19 +840,26 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
     };
   }, []);
 
-  const handlePinDigit = (digit: string) => {
-    if (pinEntry.length >= 4) return;
+  const handlePinDigit = async (digit: string) => {
+    if (isVerifyingPin || pinEntry.length >= 4) return;
     const next = pinEntry + digit;
     setPinEntry(next);
     setPinError(false);
+    setPinErrorMsg('');
     if (next.length === 4) {
-      if (next === effectiveKioskPin) {
+      setIsVerifyingPin(true);
+      const res = await verifyKioskPinAsync(currentUserEmail, next);
+      setIsVerifyingPin(false);
+      if (res.ok || (res.offline && next === effectiveKioskPin)) {
         setIsPinModalOpen(false);
         setPinEntry('');
+        setPinError(false);
+        setPinErrorMsg('');
         setConfigDraft(kioskConfig);
         setIsStaffDrawerOpen(true);
       } else {
         setPinError(true);
+        setPinErrorMsg(res.error || 'PIN incorrecto. Si lo olvidaste, pedí un reset al Administrador.');
         window.setTimeout(() => setPinEntry(''), 550);
       }
     }
@@ -3332,7 +3344,7 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
               </div>
               {pinError && (
                 <div className="text-[11px] font-bold text-rose-600 -mt-2 leading-snug">
-                  PIN incorrecto. Si lo olvidaste, pedí un reset al Administrador.
+                  {pinErrorMsg || 'PIN incorrecto. Si lo olvidaste, pedí un reset al Administrador.'}
                 </div>
               )}
 
@@ -3342,23 +3354,26 @@ export const AdvisorDashboard: React.FC<AdvisorDashboardProps> = ({
                   <button
                     key={d}
                     type="button"
+                    disabled={isVerifyingPin}
                     onClick={() => handlePinDigit(d)}
-                    className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
+                    className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
                   >
                     {d}
                   </button>
                 ))}
                 <button
                   type="button"
+                  disabled={isVerifyingPin}
                   onClick={() => setPinEntry('')}
-                  className="h-14 rounded-2xl bg-slate-50 hover:bg-slate-100 text-slate-500 font-bold text-xs cursor-pointer"
+                  className="h-14 rounded-2xl bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-slate-500 font-bold text-xs cursor-pointer"
                 >
                   Limpiar
                 </button>
                 <button
                   type="button"
+                  disabled={isVerifyingPin}
                   onClick={() => handlePinDigit('0')}
-                  className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
+                  className="h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-900 font-mono font-black text-xl cursor-pointer active:scale-95"
                 >
                   0
                 </button>

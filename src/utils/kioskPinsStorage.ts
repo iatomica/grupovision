@@ -13,7 +13,16 @@ const DEFAULT_PINS_MAP: KioskPinsMap = {
   'santiago@grupovision.tur.ar': DEFAULT_KIOSK_PIN
 };
 
+export function clearKioskPinsLocal(): void {
+  try {
+    localStorage.removeItem(KIOSK_PINS_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function loadKioskPinsLocal(): KioskPinsMap {
+  if (!getAuthHeaders().Authorization) return {};
   try {
     const raw = localStorage.getItem(KIOSK_PINS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PINS_MAP };
@@ -33,10 +42,12 @@ export function saveKioskPinsLocal(pins: KioskPinsMap): void {
 }
 
 export async function fetchKioskPinsAsync(): Promise<KioskPinsMap> {
+  const authHeaders = getAuthHeaders();
+  if (!authHeaders.Authorization) return {};
   const local = loadKioskPinsLocal();
   try {
-    const res = await fetch('/api/kiosk-pins', { cache: 'no-store' });
-    if (!res.ok) return local;
+    const res = await fetch('/api/kiosk-pins', { cache: 'no-store', headers: authHeaders });
+    if (!res.ok) return {};
     const remote = await res.json();
     if (remote && typeof remote === 'object') {
       const merged: KioskPinsMap = { ...DEFAULT_PINS_MAP, ...local, ...remote };
@@ -46,6 +57,40 @@ export async function fetchKioskPinsAsync(): Promise<KioskPinsMap> {
     return local;
   } catch {
     return local;
+  }
+}
+
+export async function verifyKioskPinAsync(
+  email: string,
+  pin: string
+): Promise<{ ok: boolean; error?: string; offline?: boolean }> {
+  const cleanPin = pin.replace(/\D/g, '').slice(0, 4);
+  if (!/^\d{4}$/.test(cleanPin)) {
+    return { ok: false, error: 'El PIN debe tener 4 dígitos numéricos.' };
+  }
+  try {
+    const res = await fetch('/api/kiosk-pins/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({
+        email: (email || '').trim().toLowerCase(),
+        pin: cleanPin
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error:
+        data?.error ||
+        (res.status === 429
+          ? 'Demasiados intentos de PIN. Esperá unos minutos.'
+          : 'PIN incorrecto. Si lo olvidaste, pedí un reset al Administrador.')
+    };
+  } catch {
+    return { ok: false, offline: true, error: 'Sin conexión con el servidor.' };
   }
 }
 

@@ -11,9 +11,23 @@ export interface UploadedAttachment {
 }
 
 /**
- * Carga inicial sincrónica desde localStorage.
+ * Limpia el caché local de reservas (usar al cerrar sesión para evitar PII residual en kioscos/dispositivos compartidos).
+ */
+export function clearBookingsLocal(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Carga inicial sincrónica desde localStorage (solo si hay sesión autenticada).
  */
 export function loadBookings(initialFallback: Booking[] = []): Booking[] {
+  if (!getAuthHeaders().Authorization) {
+    return [];
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return initialFallback;
@@ -28,23 +42,59 @@ export function loadBookings(initialFallback: Booking[] = []): Booking[] {
 }
 
 /**
- * Consulta la API persistida (/api/bookings) que escribe en data/bookings.json.
- * Mantiene la persistencia canónica tras redeploys de Coolify o pushes de git.
+ * Consulta la API persistida:
+ * - Si hay sesión autenticada -> GET /api/bookings (con Bearer token; el servidor filtra según rol).
+ * - Si el visitante es anónimo -> GET /api/availability (solo cupos ocupados, cero PII).
  */
 export async function fetchBookingsAsync(fallback: Booking[] = []): Promise<Booking[]> {
+  const authHeaders = getAuthHeaders();
+  const isAuthenticated = Boolean(authHeaders.Authorization);
+
   try {
-    const res = await fetch('/api/bookings', { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data) && data.length > 0) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-        return data;
+    if (isAuthenticated) {
+      const res = await fetch('/api/bookings', { cache: 'no-store', headers: authHeaders });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+          return data;
+        }
+      }
+    } else {
+      const res = await fetch('/api/availability', { cache: 'no-store' });
+      if (res.ok) {
+        const slots = await res.json();
+        if (Array.isArray(slots)) {
+          return slots.map((s: any, idx: number): Booking => ({
+            id: String(s.id || `slot-${idx}`),
+            code: '',
+            customerName: '',
+            customerEmail: '',
+            customerPhone: '',
+            excursionTitle: String(s.excursionTitle || ''),
+            date: String(s.date || ''),
+            guests: Number(s.guests) || 1,
+            totalPriceUSD: 0,
+            pickupLocation: '',
+            status: (s.status as Booking['status']) || 'CONFIRMADA',
+            ticketType: 'Reserva',
+            priority: 'NORMAL',
+            shiftId: s.shiftId,
+            shiftTime: s.shiftTime,
+            assignedGuide: '',
+            assignedVehicle: '',
+            operatorNotes: '',
+            createdAt: '',
+            comments: [],
+            attachments: []
+          }));
+        }
       }
     }
   } catch (err) {
-    console.warn('[BookingsStorage] No se pudo conectar a /api/bookings, usando estado local:', err);
+    console.warn('[BookingsStorage] No se pudo conectar al servidor, usando estado local:', err);
   }
-  return loadBookings(fallback);
+  return isAuthenticated ? loadBookings(fallback) : [];
 }
 
 /**
