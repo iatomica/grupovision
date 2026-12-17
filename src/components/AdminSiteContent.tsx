@@ -412,7 +412,10 @@ export const AdminSiteContent: React.FC<AdminSiteContentProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => setIsMediaModalOpen(true)}
+                  onClick={() => {
+                    setMediaTarget('aboutBg');
+                    setIsMediaModalOpen(true);
+                  }}
                   className="absolute inset-0 bg-slate-950/60 text-white text-[10px] font-bold opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1"
                 >
                   <ImageIcon className="w-3.5 h-3.5 text-cyan-300" />
@@ -427,7 +430,10 @@ export const AdminSiteContent: React.FC<AdminSiteContentProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setIsMediaModalOpen(true)}
+                  onClick={() => {
+                    setMediaTarget('aboutBg');
+                    setIsMediaModalOpen(true);
+                  }}
                   className="px-4 py-2 rounded-xl bg-[#00A896] hover:bg-[#028090] text-white text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
                 >
                   <ImageIcon className="w-3.5 h-3.5" />

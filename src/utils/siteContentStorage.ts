@@ -1,4 +1,5 @@
 import { SiteContentData, DEFAULT_SITE_CONTENT } from '../data/siteContentData';
+import { getAuthHeaders } from '../data/authUsers';
 
 const SITE_CONTENT_STORAGE_KEY = 'grupovision_site_content_v2';
 
@@ -52,7 +53,7 @@ export async function saveSiteContent(content: SiteContentData): Promise<boolean
 
     const res = await fetch('/api/site-content', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(content)
     });
     if (!res.ok) {
@@ -71,7 +72,10 @@ export async function saveSiteContent(content: SiteContentData): Promise<boolean
  */
 export async function resetSiteContentToDefault(): Promise<SiteContentData> {
   try {
-    const res = await fetch('/api/site-content/reset', { method: 'POST' });
+    const res = await fetch('/api/site-content/reset', {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
     if (res.ok) {
       const data = await res.json();
       if (data && data.content) {

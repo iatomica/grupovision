@@ -1,4 +1,5 @@
 import { Excursion, EXCURSIONS_DATA, normalizeExcursion } from '../data/excursionsData';
+import { getAuthHeaders } from '../data/authUsers';
 
 const STORAGE_KEY = 'grupovision_excursions_catalog_v3';
 
@@ -73,7 +74,7 @@ export async function saveSingleExcursion(excursion: Excursion, nextCatalog?: Ex
   try {
     const res = await fetch('/api/excursions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(excursion)
     });
     if (!res.ok) {
@@ -101,7 +102,8 @@ export async function deleteSingleExcursion(id: string, nextCatalog?: Excursion[
 
   try {
     const res = await fetch(`/api/excursions/${encodeURIComponent(id)}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: getAuthHeaders()
     });
     if (!res.ok) {
       console.error('[ExcursionsStorage] Backend rechazó DELETE /api/excursions:', res.status);
@@ -123,7 +125,7 @@ export async function saveExcursions(excursions: Excursion[]): Promise<boolean> 
 
     const res = await fetch('/api/excursions', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(excursions)
     });
     if (!res.ok) {
@@ -142,7 +144,10 @@ export async function saveExcursions(excursions: Excursion[]): Promise<boolean> 
  */
 export async function resetExcursionsToDefault(): Promise<Excursion[]> {
   try {
-    const res = await fetch('/api/excursions/reset', { method: 'POST' });
+    const res = await fetch('/api/excursions/reset', {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.excursions) {
@@ -189,6 +194,7 @@ export async function uploadMediaImage(file: File, folder?: string): Promise<Med
 
   const res = await fetch('/api/media/upload', {
     method: 'POST',
+    headers: getAuthHeaders(),
     body: formData
   });
 
@@ -207,7 +213,8 @@ export async function uploadMediaImage(file: File, folder?: string): Promise<Med
 export async function deleteMediaImage(filename: string): Promise<boolean> {
   try {
     const res = await fetch(`/api/media/${encodeURIComponent(filename)}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: getAuthHeaders()
     });
     return res.ok;
   } catch (err) {

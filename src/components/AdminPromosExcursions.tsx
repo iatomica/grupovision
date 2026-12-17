@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { 
   Sliders, 
   Tag, 
@@ -36,6 +36,7 @@ import { Excursion, ExcursionShift, ExcursionTranslations } from '../data/excurs
 import { SuggestionBannerItem } from '../data/siteContentData';
 import { MediaLibraryModal } from './MediaLibraryModal';
 import { groupBlockedDates, BlockedDateGroup } from '../utils/calendarCapacity';
+import { getAuthHeaders } from '../data/authUsers';
 
 interface AdminPromosExcursionsProps {
   excursions: Excursion[];
@@ -45,6 +46,7 @@ interface AdminPromosExcursionsProps {
   onSaveExcursion: (excursion: Excursion, isNew: boolean) => void;
   onDeleteExcursion: (id: string) => void;
   onResetCatalog: () => void;
+  onBackupRestored?: () => Promise<void> | void;
 }
 
 const PRESET_IMAGES = [
@@ -100,10 +102,82 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
   onUpdateExcursionPromo,
   onSaveExcursion,
   onDeleteExcursion,
-  onResetCatalog
+  onResetCatalog,
+  onBackupRestored
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('Todas');
+  const [isBackupBusy, setIsBackupBusy] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
+
+  const handleDownloadBackup = async () => {
+    setIsBackupBusy(true);
+    try {
+      const res = await fetch('/api/admin/backup', {
+        cache: 'no-store',
+        headers: getAuthHeaders()
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || 'No se pudo descargar el backup (requiere sesión de Administrador).');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `grupovision_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      alert('Error de conexión al descargar el backup.');
+    } finally {
+      setIsBackupBusy(false);
+    }
+  };
+
+  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || (!Array.isArray(parsed.excursions) && !parsed.siteContent && !Array.isArray(parsed.bookings))) {
+        alert('El archivo seleccionado no tiene un formato de backup válido de Grupo Visión.');
+        return;
+      }
+      const summary = [
+        Array.isArray(parsed.excursions) ? `${parsed.excursions.length} excursiones` : null,
+        parsed.siteContent ? 'contenidos CMS' : null,
+        Array.isArray(parsed.bookings) ? `${parsed.bookings.length} reservas` : null
+      ].filter(Boolean).join(', ');
+      if (!confirm(`¿Restaurar backup "${file.name}" (${summary})? Se creará copia previa .bak automáticamente en el servidor.`)) {
+        return;
+      }
+      setIsBackupBusy(true);
+      const res = await fetch('/api/admin/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify(parsed)
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || 'No se pudo restaurar el backup.');
+        return;
+      }
+      if (onBackupRestored) {
+        await onBackupRestored();
+      }
+      alert('Copia de seguridad restaurada correctamente en el servidor.');
+    } catch {
+      alert('Error al leer o restaurar el archivo JSON de backup.');
+    } finally {
+      setIsBackupBusy(false);
+      if (restoreInputRef.current) restoreInputRef.current.value = '';
+    }
+  };
   
   // Home Promo helper functions
   const isExcursionInHomePromos = (exc: Excursion) => {
@@ -764,15 +838,34 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
             Nueva Excursión
           </button>
           
-          <a
-            href="/api/admin/backup"
-            download
-            className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-semibold text-xs rounded-2xl border border-slate-700/80 flex items-center justify-center gap-2 transition-all"
-            title="Descargar copia de seguridad en JSON de todas las excursiones, precios y textos"
+          <button
+            type="button"
+            disabled={isBackupBusy}
+            onClick={handleDownloadBackup}
+            className="px-4 py-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-300 hover:text-white font-semibold text-xs rounded-2xl border border-slate-700/80 flex items-center justify-center gap-2 transition-all cursor-pointer"
+            title="Descargar copia de seguridad en JSON de todas las excursiones, precios, textos y reservas"
           >
             <Download className="w-3.5 h-3.5 text-emerald-400" />
             Descargar Backup
-          </a>
+          </button>
+
+          <input
+            ref={restoreInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleRestoreBackupFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={isBackupBusy}
+            onClick={() => restoreInputRef.current?.click()}
+            className="px-4 py-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-300 hover:text-white font-semibold text-xs rounded-2xl border border-slate-700/80 flex items-center justify-center gap-2 transition-all cursor-pointer"
+            title="Restaurar una copia de seguridad JSON previamente descargada"
+          >
+            <UploadCloud className="w-3.5 h-3.5 text-cyan-400" />
+            Restaurar Backup
+          </button>
         </div>
       </div>
 

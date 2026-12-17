@@ -77,7 +77,15 @@ import {
 } from './data/translations';
 import { loadExcursions, saveSingleExcursion, deleteSingleExcursion, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
 import { JiraTicketModal, Booking, TicketComment } from './components/JiraTicketModal';
-import { loadBookings, fetchBookingsAsync, saveBookingAsync, saveAllBookingsAsync, deleteBookingAsync } from './utils/bookingsStorage';
+import { loadBookings, fetchBookingsAsync, saveBookingAsync, deleteBookingAsync } from './utils/bookingsStorage';
+import {
+  fetchOperationsStateAsync,
+  saveStaffAsync,
+  saveTravelersAsync,
+  pushNotificationAsync,
+  markAllNotificationsReadAsync,
+  pushActivityLogAsync
+} from './utils/operationsStorage';
 import { DeleteBookingConfirmModal } from './components/DeleteBookingConfirmModal';
 import { NotificationsModal, UserNotification } from './components/NotificationsModal';
 import { TravelerUser, INITIAL_TRAVELERS } from './data/usersData';
@@ -330,25 +338,45 @@ export default function App() {
   const [travelersList, setTravelersList] = useState<TravelerUser[]>(INITIAL_TRAVELERS);
   const [activityLogs, setActivityLogs] = useState<SystemActivityLog[]>(INITIAL_ACTIVITY_LOGS);
 
-  // Sync fresh excursions, site content and bookings from persistent API on mount
+  // Sync persisted operations state (staff, travelers, notifications, activityLogs)
+  const syncOperationsStateFromServer = async () => {
+    const ops = await fetchOperationsStateAsync();
+    if (!ops) return;
+    if (Array.isArray(ops.staff) && ops.staff.length > 0) setStaffList(ops.staff);
+    if (Array.isArray(ops.travelers) && ops.travelers.length > 0) setTravelersList(ops.travelers);
+    if (Array.isArray(ops.notifications) && ops.notifications.length > 0) setNotifications(ops.notifications);
+    if (Array.isArray(ops.activityLogs) && ops.activityLogs.length > 0) setActivityLogs(ops.activityLogs);
+  };
+
+  // Sync all data from persistent API (on mount & after backup restore)
+  const syncAllFromServer = async () => {
+    const [freshExcursions, freshContent, freshBookings] = await Promise.all([
+      fetchExcursionsAsync(),
+      fetchSiteContentAsync(),
+      fetchBookingsAsync(INITIAL_BOOKINGS)
+    ]);
+    if (freshExcursions && freshExcursions.length > 0) setExcursionsList(freshExcursions);
+    if (freshContent && freshContent.about) setSiteContent(freshContent);
+    if (freshBookings && freshBookings.length > 0) setBookings(freshBookings);
+    await syncOperationsStateFromServer();
+  };
+
+  // Helper to append and persist activity logs
+  const appendActivityLog = (entry: Omit<SystemActivityLog, 'id' | 'timestamp'> & { timestamp?: string }) => {
+    const log: SystemActivityLog = {
+      id: `log-${Date.now().toString().slice(-6)}`,
+      timestamp: entry.timestamp || new Date().toLocaleString('es-AR'),
+      user: entry.user,
+      action: entry.action,
+      type: entry.type
+    };
+    setActivityLogs(prev => [log, ...prev]);
+    pushActivityLogAsync(log);
+  };
+
+  // Sync fresh excursions, site content, bookings and operations state on mount
   useEffect(() => {
-    fetchExcursionsAsync().then(fresh => {
-      if (fresh && fresh.length > 0) {
-        setExcursionsList(fresh);
-      }
-    });
-
-    fetchSiteContentAsync().then(freshContent => {
-      if (freshContent && freshContent.about) {
-        setSiteContent(freshContent);
-      }
-    });
-
-    fetchBookingsAsync(INITIAL_BOOKINGS).then(freshBookings => {
-      if (freshBookings && freshBookings.length > 0) {
-        setBookings(freshBookings);
-      }
-    });
+    syncAllFromServer();
   }, []);
 
   // Language & Internationalization State
@@ -412,19 +440,18 @@ export default function App() {
   };
 
   const handleSaveManualBooking = (newB: Booking) => {
-    saveBookingAsync(newB);
+    saveBookingAsync(newB).then(ok => {
+      if (!ok) {
+        alert('No se pudo confirmar el guardado de la reserva en el servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => [newB, ...prev]);
 
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Administrador Mostrador',
-        action: `Registró por mostrador a ${newB.customerName} (${newB.guests} pax) en "${newB.excursionTitle}" para el ${newB.date} (${newB.shiftName || newB.shiftTime || 'Salida confirmada'}). Ticket: ${newB.code}`,
-        timestamp: 'Justo ahora',
-        type: 'ticket'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: userName || 'Administrador Mostrador',
+      action: `Registró por mostrador a ${newB.customerName} (${newB.guests} pax) en "${newB.excursionTitle}" para el ${newB.date} (${newB.shiftName || newB.shiftTime || 'Salida confirmada'}). Ticket: ${newB.code}`,
+      type: 'ticket'
+    });
   };
 
   const [staffList, setStaffList] = useState<StaffMember[]>(INITIAL_STAFF);
@@ -525,13 +552,13 @@ export default function App() {
     setIsBannerCollapsed(scrollTop > 50);
   };
 
-  // Handler for Form Login with Credentials (Usuario y Contraseña)
-  const handleFormLogin = (e: React.FormEvent) => {
+  // Handler for Form Login with Credentials (Usuario y Contraseña -> Backend HMAC Auth)
+  const handleFormLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
     setIsLoggingIn(true);
 
-    const authenticatedUser = authenticate(loginIdentifier, loginPassword);
+    const authenticatedUser = await authenticate(loginIdentifier, loginPassword);
 
     if (!authenticatedUser) {
       setIsLoggingIn(false);
@@ -539,22 +566,19 @@ export default function App() {
       return;
     }
 
-    // Establecer estado de usuario y guardar sesión
+    // Establecer estado de usuario y guardar sesión firmada
     setUserRole(authenticatedUser.role);
     setUserName(authenticatedUser.name);
     setUserEmail(authenticatedUser.email);
     saveSession(authenticatedUser);
 
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: `${authenticatedUser.name} (${authenticatedUser.roleLabel})`,
-        action: `Inició sesión en el sistema (${authenticatedUser.branch || 'Acceso web'})`,
-        timestamp: 'Justo ahora',
-        type: 'auth'
-      },
-      ...prev
-    ]);
+    await syncOperationsStateFromServer();
+
+    appendActivityLog({
+      user: `${authenticatedUser.name} (${authenticatedUser.roleLabel})`,
+      action: `Inició sesión en el sistema (${authenticatedUser.branch || 'Acceso web'})`,
+      type: 'auth'
+    });
 
     setIsLoggingIn(false);
     setLoginIdentifier('');
@@ -579,17 +603,24 @@ export default function App() {
     }
 
     const statusOrder: Booking['status'][] = ['BACKLOG', 'COTIZACION', 'CONFIRMADA', 'COMPLETADA'];
-    let updatedList: Booking[] = [];
+    let movedBooking: Booking | null = null;
     setBookings(prev => {
-      updatedList = prev.map(b => {
+      const updatedList = prev.map(b => {
         if (b.id !== id) return b;
         const currentIndex = statusOrder.indexOf(b.status);
         const nextIndex = direction === 'next' 
           ? Math.min(statusOrder.length - 1, currentIndex + 1)
           : Math.max(0, currentIndex - 1);
-        return { ...b, status: statusOrder[nextIndex] };
+        movedBooking = { ...b, status: statusOrder[nextIndex] };
+        return movedBooking;
       });
-      saveAllBookingsAsync(updatedList);
+      if (movedBooking) {
+        saveBookingAsync(movedBooking).then(ok => {
+          if (!ok) {
+            alert('No se pudo confirmar el cambio de estado del ticket en el servidor. Verificá tu sesión y conexión.');
+          }
+        });
+      }
       return updatedList;
     });
 
@@ -604,7 +635,11 @@ export default function App() {
 
   // Update Ticket from Jira Modal
   const handleUpdateTicket = (updated: Booking) => {
-    saveBookingAsync(updated);
+    saveBookingAsync(updated).then(ok => {
+      if (!ok) {
+        alert('No se pudo confirmar la actualización del ticket en el servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => prev.map(b => b.id === updated.id ? updated : b));
     setSelectedTicket(updated);
   };
@@ -621,22 +656,22 @@ export default function App() {
     const target = ticketToDelete;
 
     // 1. Persistir eliminación en backend y localStorage
-    await deleteBookingAsync(target.id);
+    const deletedOk = await deleteBookingAsync(target.id);
+    if (!deletedOk) {
+      setIsDeletingTicket(false);
+      alert('No se pudo confirmar la eliminación del ticket en el servidor. Verificá tu sesión de Administrador y reintentá.');
+      return;
+    }
 
     // 2. Actualizar estado reactivo de reservas
     setBookings(prev => prev.filter(b => b.id !== target.id && b.code !== target.code));
 
     // 3. Registrar en auditoría de actividad del sistema
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Administrador General',
-        action: `Eliminó el ticket ${target.code} (${target.customerName} - "${target.excursionTitle}") de los registros del sistema`,
-        timestamp: 'Justo ahora',
-        type: 'system'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: userName || 'Administrador General',
+      action: `Eliminó el ticket ${target.code} (${target.customerName} - "${target.excursionTitle}") de los registros del sistema`,
+      type: 'system'
+    });
 
     // 4. Si el ticket eliminado estaba abierto en el modal de detalle, cerrarlo
     if (selectedTicket && (selectedTicket.id === target.id || selectedTicket.code === target.code)) {
@@ -650,21 +685,23 @@ export default function App() {
   // Add Notification from Mentions
   const handleAddNotification = (notifData: { recipientEmail: string; senderName: string; ticketCode: string; ticketId: string; message: string }) => {
     const newNotif: UserNotification = {
-      id: `n-${Date.now().toString().slice(-4)}`,
+      id: `n-${Date.now().toString().slice(-6)}`,
       recipientEmail: notifData.recipientEmail,
       senderName: notifData.senderName,
       ticketCode: notifData.ticketCode,
       ticketId: notifData.ticketId,
       message: notifData.message,
-      createdAt: 'Justo ahora',
+      createdAt: new Date().toLocaleString('es-AR'),
       isRead: false
     };
     setNotifications(prev => [newNotif, ...prev]);
+    pushNotificationAsync(newNotif);
   };
 
   // Mark all notifications read
   const handleMarkAllNotificationsRead = () => {
     setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+    markAllNotificationsReadAsync();
   };
 
   // Select ticket from notification
@@ -675,12 +712,20 @@ export default function App() {
     }
   };
 
-  // Update Permission for Staff
+  // Update Permission for Staff (Persisted to /api/operations-state/staff)
   const togglePermission = (staffId: string, permKey: keyof StaffMember) => {
-    setStaffList(prev => prev.map(s => {
-      if (s.id !== staffId) return s;
-      return { ...s, [permKey]: !s[permKey] };
-    }));
+    setStaffList(prev => {
+      const updated = prev.map(s => {
+        if (s.id !== staffId) return s;
+        return { ...s, [permKey]: !s[permKey] };
+      });
+      saveStaffAsync(updated).then(ok => {
+        if (!ok) {
+          alert('No se pudieron guardar los permisos de personal en el servidor (requiere sesión de Administrador).');
+        }
+      });
+      return updated;
+    });
   };
 
   // Handlers for Dynamic Promo & Excursion Rate Changes (Real-time Global Impact & Storage)
@@ -699,16 +744,11 @@ export default function App() {
     });
     const target = excursionsList.find(e => e.id === id);
     if (target) {
-      setActivityLogs(prev => [
-        {
-          id: `log-${Date.now().toString().slice(-4)}`,
-          user: userName || 'Administrador',
-          action: `Actualizó tarifa/promo de "${target.title}" ($${(updates.priceNum ?? target.priceNum)?.toLocaleString('es-AR')} ARS, ${updates.discountPercent ?? target.discountPercent ?? 0}% OFF)`,
-          timestamp: 'Justo ahora',
-          type: 'discount'
-        },
-        ...prev
-      ]);
+      appendActivityLog({
+        user: userName || 'Administrador',
+        action: `Actualizó tarifa/promo de "${target.title}" ($${(updates.priceNum ?? target.priceNum)?.toLocaleString('es-AR')} ARS, ${updates.discountPercent ?? target.discountPercent ?? 0}% OFF)`,
+        type: 'discount'
+      });
     }
   };
 
@@ -729,18 +769,13 @@ export default function App() {
       return updated;
     });
 
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Administrador',
-        action: isNew 
-          ? `Creó la nueva excursión "${excursion.title}" en la categoría ${excursion.category}` 
-          : `Editó ficha completa de "${excursion.title}" ($${(excursion.priceNum)?.toLocaleString('es-AR')} ARS)`,
-        timestamp: 'Justo ahora',
-        type: 'system'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: userName || 'Administrador',
+      action: isNew 
+        ? `Creó la nueva excursión "${excursion.title}" en la categoría ${excursion.category}` 
+        : `Editó ficha completa de "${excursion.title}" ($${(excursion.priceNum)?.toLocaleString('es-AR')} ARS)`,
+      type: 'system'
+    });
   };
 
   // Handler for Deleting Excursion
@@ -756,16 +791,11 @@ export default function App() {
       return updated;
     });
     if (target) {
-      setActivityLogs(prev => [
-        {
-          id: `log-${Date.now().toString().slice(-4)}`,
-          user: userName || 'Administrador',
-          action: `Eliminó la excursión "${target.title}" del catálogo activo`,
-          timestamp: 'Justo ahora',
-          type: 'system'
-        },
-        ...prev
-      ]);
+      appendActivityLog({
+        user: userName || 'Administrador',
+        action: `Eliminó la excursión "${target.title}" del catálogo activo`,
+        type: 'system'
+      });
     }
   };
 
@@ -773,16 +803,11 @@ export default function App() {
   const handleResetCatalog = async () => {
     const resetList = await resetExcursionsToDefault();
     setExcursionsList(resetList);
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Luis (Admin)',
-        action: 'Restauró el catálogo completo de excursiones a los valores de fábrica',
-        timestamp: 'Justo ahora',
-        type: 'system'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: userName || 'Luis (Admin)',
+      action: 'Restauró el catálogo completo de excursiones a los valores de fábrica',
+      type: 'system'
+    });
   };
 
   // Handlers for Editable Site Content (CMS)
@@ -790,16 +815,11 @@ export default function App() {
     setSiteContent(updated);
     const persisted = await saveSiteContent(updated);
     if (persisted) {
-      setActivityLogs(prev => [
-        {
-          id: `log-${Date.now().toString().slice(-4)}`,
-          user: userName || 'Luis (Admin)',
-          action: 'Actualizó los contenidos de las secciones web institucionales',
-          timestamp: 'Justo ahora',
-          type: 'system'
-        },
-        ...prev
-      ]);
+      appendActivityLog({
+        user: userName || 'Luis (Admin)',
+        action: 'Actualizó los contenidos de las secciones web institucionales',
+        type: 'system'
+      });
     }
     return persisted;
   };
@@ -809,21 +829,24 @@ export default function App() {
     setSiteContent(res);
   };
 
-  // Handlers for Traveler Discounts assigned by Advisor
+  // Handlers for Traveler Discounts assigned by Advisor (Persisted to /api/operations-state/travelers)
   const handleUpdateTravelerDiscount = (travelerId: string, discountPercent: number) => {
-    setTravelersList(prev => prev.map(tr => tr.id === travelerId ? { ...tr, customDiscountPercent: discountPercent } : tr));
+    setTravelersList(prev => {
+      const updated = prev.map(tr => tr.id === travelerId ? { ...tr, customDiscountPercent: discountPercent } : tr);
+      saveTravelersAsync(updated).then(ok => {
+        if (!ok) {
+          alert('No se pudo guardar el descuento del viajero en el servidor. Verificá tu sesión y conexión.');
+        }
+      });
+      return updated;
+    });
     const target = travelersList.find(tr => tr.id === travelerId);
     if (target) {
-      setActivityLogs(prev => [
-        {
-          id: `log-${Date.now().toString().slice(-4)}`,
-          user: userName || 'Asesor Comercial',
-          action: `Asignó ${discountPercent}% OFF exclusivo a la cuenta de ${target.name}`,
-          timestamp: 'Justo ahora',
-          type: 'discount'
-        },
-        ...prev
-      ]);
+      appendActivityLog({
+        user: userName || 'Asesor Comercial',
+        action: `Asignó ${discountPercent}% OFF exclusivo a la cuenta de ${target.name}`,
+        type: 'discount'
+      });
     }
   };
 
@@ -839,33 +862,28 @@ export default function App() {
     };
 
     // 1. Actualizar estado central de reservas y persistir en backend / localStorage
-    saveBookingAsync(newB);
+    saveBookingAsync(newB).then(ok => {
+      if (!ok) {
+        alert('No se pudo confirmar la reserva en el servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => [newB, ...prev]);
 
-    // 2. Registrar en auditoría de actividad (Logs operativos)
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Thomas González (Asesor Mostrador)',
-        action: `Emitió ticket ${newB.code} para ${newB.customerName} (${newB.guests} pax) en "${newB.excursionTitle}" - Salida: ${newB.date} (${newB.shiftTime || '09:00 hs'})`,
-        timestamp: 'Justo ahora',
-        type: 'ticket'
-      },
-      ...prev
-    ]);
+    // 2. Registrar en auditoría de actividad (Logs operativos persistidos)
+    appendActivityLog({
+      user: userName || 'Thomas González (Asesor Mostrador)',
+      action: `Emitió ticket ${newB.code} para ${newB.customerName} (${newB.guests} pax) en "${newB.excursionTitle}" - Salida: ${newB.date} (${newB.shiftTime || '09:00 hs'})`,
+      type: 'ticket'
+    });
 
-    // 3. Notificar al Administrador en el centro de notificaciones (Campanita unread)
-    const newNotif: UserNotification = {
-      id: `n-${Date.now().toString().slice(-4)}`,
+    // 3. Notificar al Administrador en el centro de notificaciones (Persistido)
+    handleAddNotification({
       recipientEmail: 'admin@grupovision.tur.ar',
       senderName: userName || 'Thomas González (Asesor Mostrador)',
       ticketCode: newB.code,
       ticketId: newB.id,
-      message: `Nueva reserva ingresada por mostrador para ${newB.customerName}: ${newB.excursionTitle} (${newB.guests} pax) para el ${newB.date}. Total: $${newB.totalPriceUSD.toLocaleString('es-AR')} ARS.`,
-      createdAt: 'Justo ahora',
-      isRead: false
-    };
-    setNotifications(prev => [newNotif, ...prev]);
+      message: `Nueva reserva ingresada por mostrador para ${newB.customerName}: ${newB.excursionTitle} (${newB.guests} pax) para el ${newB.date}. Total: $${newB.totalPriceUSD.toLocaleString('es-AR')} ARS.`
+    });
 
     // 4. Disparar Toast flotante en vivo para el Administrador
     setLiveAdminAlert({
@@ -901,7 +919,7 @@ export default function App() {
       status: 'COTIZACION',
       ticketType: 'Reserva',
       priority: currentTraveler.membershipLevel === 'VIP' ? 'VIP' : 'NORMAL',
-      assignedGuide: 'Asesor Asignado: Thomas Benítez',
+      assignedGuide: 'Asesor Asignado: Thomas González',
       assignedVehicle: 'Pendiente de Confirmación',
       operatorNotes: note || `Solicitud iniciada por viajero con ${discount}% OFF asignado.`,
       createdAt: new Date().toLocaleString(),
@@ -909,18 +927,17 @@ export default function App() {
       attachments: []
     };
 
-    saveBookingAsync(newB);
+    saveBookingAsync(newB).then(ok => {
+      if (!ok) {
+        alert('No se pudo enviar la solicitud al servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => [newB, ...prev]);
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: currentTraveler.name,
-        action: `Solicitó reserva con ${discount}% OFF en "${excursionTitle}" (Ticket ${newB.code})`,
-        timestamp: 'Justo ahora',
-        type: 'ticket'
-      },
-      ...prev
-    ]);
+    appendActivityLog({
+      user: currentTraveler.name,
+      action: `Solicitó reserva con ${discount}% OFF en "${excursionTitle}" (Ticket ${newB.code})`,
+      type: 'ticket'
+    });
 
     // Send notification to staff
     handleAddNotification({
@@ -960,7 +977,11 @@ export default function App() {
       attachments: []
     };
 
-    saveBookingAsync(newB);
+    saveBookingAsync(newB).then(ok => {
+      if (!ok) {
+        alert('No se pudo confirmar la creación del ticket en el servidor. Verificá tu sesión y conexión.');
+      }
+    });
     setBookings(prev => [newB, ...prev]);
     setIsNewBookingModalOpen(false);
     setNewBookingData({
@@ -1853,6 +1874,7 @@ export default function App() {
               onSaveExcursion={handleSaveExcursion}
               onDeleteExcursion={handleDeleteExcursion}
               onResetCatalog={handleResetCatalog}
+              onBackupRestored={syncAllFromServer}
             />
           )}
 

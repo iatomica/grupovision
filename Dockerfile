@@ -32,7 +32,7 @@ COPY public ./public
 # IMPORTANT: Mount a Persistent Storage (Bind/Volume) in Coolify at /app/data
 # (e.g. /data/grupovision-prod:/app/data). Do NOT declare anonymous VOLUME here,
 # otherwise Docker creates a fresh empty ephemeral volume on every redeploy.
-RUN mkdir -p /app/data/uploads
+RUN mkdir -p /app/data/uploads /app/data/attachments
 
 # Expose HTTP port for Coolify Traefik
 EXPOSE 80
