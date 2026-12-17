@@ -40,7 +40,7 @@ import { MediaLibraryModal } from './MediaLibraryModal';
 interface AdminSiteContentProps {
   content: SiteContentData;
   excursions?: Excursion[];
-  onSaveContent: (updated: SiteContentData) => void;
+  onSaveContent: (updated: SiteContentData) => Promise<boolean> | void;
   onResetContent: () => void;
   onViewPublicSite: () => void;
 }
@@ -55,6 +55,7 @@ export const AdminSiteContent: React.FC<AdminSiteContentProps> = ({
   const [activeTab, setActiveTab] = useState<'about' | 'exclusive' | 'suggestions' | 'pickup'>('about');
   const [formData, setFormData] = useState<SiteContentData>(content);
   const [isSavedAlert, setIsSavedAlert] = useState(false);
+  const [saveErrorAlert, setSaveErrorAlert] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isMediaModalOpen, setIsMediaModalOpen] = useState(false);
   const [mediaTarget, setMediaTarget] = useState<'aboutBg' | number>('aboutBg');
@@ -73,8 +74,14 @@ export const AdminSiteContent: React.FC<AdminSiteContentProps> = ({
     setFormData(content);
   }, [content]);
 
-  const handleSave = () => {
-    onSaveContent(formData);
+  const handleSave = async () => {
+    setSaveErrorAlert(false);
+    const result = await onSaveContent(formData);
+    if (result === false) {
+      setSaveErrorAlert(true);
+      setTimeout(() => setSaveErrorAlert(false), 6000);
+      return;
+    }
     setIsSavedAlert(true);
     setTimeout(() => setIsSavedAlert(false), 3500);
   };
@@ -258,7 +265,7 @@ export const AdminSiteContent: React.FC<AdminSiteContentProps> = ({
         </div>
       </div>
 
-      {/* SUCCESS NOTIFICATION */}
+      {/* SUCCESS / ERROR NOTIFICATION */}
       <AnimatePresence>
         {isSavedAlert && (
           <motion.div
@@ -273,6 +280,22 @@ export const AdminSiteContent: React.FC<AdminSiteContentProps> = ({
             </div>
             <span className="text-[10px] font-mono text-emerald-600 bg-emerald-100 px-2 py-0.5 rounded-md">
               Persistido en Servidor
+            </span>
+          </motion.div>
+        )}
+        {saveErrorAlert && (
+          <motion.div
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center justify-between shadow-sm"
+          >
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="w-5 h-5 text-rose-600" />
+              <span>No se pudo confirmar el guardado en el servidor. Revisá tu conexión e intentá nuevamente.</span>
+            </div>
+            <span className="text-[10px] font-mono text-rose-600 bg-rose-100 px-2 py-0.5 rounded-md">
+              Error de Sincronización
             </span>
           </motion.div>
         )}

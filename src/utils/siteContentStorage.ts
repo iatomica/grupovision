@@ -29,7 +29,7 @@ export function loadSiteContent(): SiteContentData {
  */
 export async function fetchSiteContentAsync(): Promise<SiteContentData> {
   try {
-    const res = await fetch('/api/site-content');
+    const res = await fetch('/api/site-content', { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       if (data && data.about && data.exclusive) {
@@ -46,19 +46,23 @@ export async function fetchSiteContentAsync(): Promise<SiteContentData> {
 /**
  * Guarda el contenido del sitio en localStorage y sincroniza con el backend persistente.
  */
-export async function saveSiteContent(content: SiteContentData): Promise<void> {
+export async function saveSiteContent(content: SiteContentData): Promise<boolean> {
   try {
     localStorage.setItem(SITE_CONTENT_STORAGE_KEY, JSON.stringify(content));
 
-    fetch('/api/site-content', {
+    const res = await fetch('/api/site-content', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(content)
-    }).catch(err => {
-      console.warn('[SiteContentStorage] Falló sincronización con backend persistente:', err);
     });
+    if (!res.ok) {
+      console.error('[SiteContentStorage] Backend rechazó PUT /api/site-content:', res.status);
+      return false;
+    }
+    return true;
   } catch (err) {
     console.error('[SiteContentStorage] Error al guardar contenido:', err);
+    return false;
   }
 }
 

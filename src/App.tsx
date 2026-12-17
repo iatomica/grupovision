@@ -75,7 +75,7 @@ import {
   getExcursionSeniorPrice,
   getExcursionContent 
 } from './data/translations';
-import { loadExcursions, saveExcursions, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
+import { loadExcursions, saveSingleExcursion, deleteSingleExcursion, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
 import { JiraTicketModal, Booking, TicketComment } from './components/JiraTicketModal';
 import { loadBookings, fetchBookingsAsync, saveBookingAsync, saveAllBookingsAsync, deleteBookingAsync } from './utils/bookingsStorage';
 import { DeleteBookingConfirmModal } from './components/DeleteBookingConfirmModal';
@@ -686,8 +686,15 @@ export default function App() {
   // Handlers for Dynamic Promo & Excursion Rate Changes (Real-time Global Impact & Storage)
   const handleUpdateExcursionPromo = (id: string, updates: Partial<Excursion>) => {
     setExcursionsList(prev => {
-      const updated = prev.map(e => e.id === id ? { ...e, ...updates } : e);
-      saveExcursions(updated);
+      const targetItem = prev.find(e => e.id === id);
+      if (!targetItem) return prev;
+      const updatedItem = { ...targetItem, ...updates };
+      const updated = prev.map(e => e.id === id ? updatedItem : e);
+      saveSingleExcursion(updatedItem, updated).then(ok => {
+        if (!ok) {
+          alert('No se pudo confirmar el guardado en el servidor. Verificá tu conexión y reintentá para no perder cambios.');
+        }
+      });
       return updated;
     });
     const target = excursionsList.find(e => e.id === id);
@@ -714,7 +721,11 @@ export default function App() {
       } else {
         updated = prev.map(e => e.id === excursion.id ? excursion : e);
       }
-      saveExcursions(updated);
+      saveSingleExcursion(excursion, updated).then(ok => {
+        if (!ok) {
+          alert('No se pudo confirmar el guardado de la excursión en el servidor. Verificá tu conexión y reintentá.');
+        }
+      });
       return updated;
     });
 
@@ -737,7 +748,11 @@ export default function App() {
     const target = excursionsList.find(e => e.id === id);
     setExcursionsList(prev => {
       const updated = prev.filter(e => e.id !== id);
-      saveExcursions(updated);
+      deleteSingleExcursion(id, updated).then(ok => {
+        if (!ok) {
+          alert('No se pudo confirmar la eliminación en el servidor. Verificá tu conexión y reintentá.');
+        }
+      });
       return updated;
     });
     if (target) {
@@ -771,19 +786,22 @@ export default function App() {
   };
 
   // Handlers for Editable Site Content (CMS)
-  const handleSaveSiteContent = async (updated: SiteContentData) => {
+  const handleSaveSiteContent = async (updated: SiteContentData): Promise<boolean> => {
     setSiteContent(updated);
-    await saveSiteContent(updated);
-    setActivityLogs(prev => [
-      {
-        id: `log-${Date.now().toString().slice(-4)}`,
-        user: userName || 'Luis (Admin)',
-        action: 'Actualizó los contenidos de las secciones web institucionales',
-        timestamp: 'Justo ahora',
-        type: 'system'
-      },
-      ...prev
-    ]);
+    const persisted = await saveSiteContent(updated);
+    if (persisted) {
+      setActivityLogs(prev => [
+        {
+          id: `log-${Date.now().toString().slice(-4)}`,
+          user: userName || 'Luis (Admin)',
+          action: 'Actualizó los contenidos de las secciones web institucionales',
+          timestamp: 'Justo ahora',
+          type: 'system'
+        },
+        ...prev
+      ]);
+    }
+    return persisted;
   };
 
   const handleResetSiteContent = async () => {

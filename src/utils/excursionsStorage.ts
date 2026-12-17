@@ -42,7 +42,7 @@ export function loadExcursions(): Excursion[] {
  */
 export async function fetchExcursionsAsync(): Promise<Excursion[]> {
   try {
-    const res = await fetch('/api/excursions');
+    const res = await fetch('/api/excursions', { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -58,23 +58,82 @@ export async function fetchExcursionsAsync(): Promise<Excursion[]> {
 }
 
 /**
+ * Guarda o actualiza UNA sola excursión en el backend (POST /api/excursions)
+ * evitando sobrescribir el resto del catálogo por estados viejos en localStorage.
+ */
+export async function saveSingleExcursion(excursion: Excursion, nextCatalog?: Excursion[]): Promise<boolean> {
+  if (nextCatalog) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextCatalog));
+    } catch (err) {
+      console.warn('[ExcursionsStorage] Error actualizando localStorage:', err);
+    }
+  }
+
+  try {
+    const res = await fetch('/api/excursions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(excursion)
+    });
+    if (!res.ok) {
+      console.error('[ExcursionsStorage] Backend rechazó POST /api/excursions:', res.status);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.error('[ExcursionsStorage] Error persistiendo excursión en backend:', error);
+    return false;
+  }
+}
+
+/**
+ * Elimina UNA sola excursión del backend (DELETE /api/excursions/:id).
+ */
+export async function deleteSingleExcursion(id: string, nextCatalog?: Excursion[]): Promise<boolean> {
+  if (nextCatalog) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextCatalog));
+    } catch (err) {
+      console.warn('[ExcursionsStorage] Error actualizando localStorage:', err);
+    }
+  }
+
+  try {
+    const res = await fetch(`/api/excursions/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+    if (!res.ok) {
+      console.error('[ExcursionsStorage] Backend rechazó DELETE /api/excursions:', res.status);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.error('[ExcursionsStorage] Error eliminando excursión en backend:', error);
+    return false;
+  }
+}
+
+/**
  * Guarda el catálogo completo de excursiones en localStorage y sincroniza con el backend persistente.
  */
-export async function saveExcursions(excursions: Excursion[]): Promise<void> {
+export async function saveExcursions(excursions: Excursion[]): Promise<boolean> {
   try {
-    // 1. Guardado inmediato en localStorage para respuesta instantánea en UI
     localStorage.setItem(STORAGE_KEY, JSON.stringify(excursions));
 
-    // 2. Persistencia en backend /api/excursions
-    fetch('/api/excursions', {
+    const res = await fetch('/api/excursions', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(excursions)
-    }).catch(err => {
-      console.warn('[ExcursionsStorage] Falló sincronización con backend persistente:', err);
     });
+    if (!res.ok) {
+      console.error('[ExcursionsStorage] Backend rechazó PUT /api/excursions:', res.status);
+      return false;
+    }
+    return true;
   } catch (error) {
     console.error('[ExcursionsStorage] Error al guardar en storage:', error);
+    return false;
   }
 }
 
@@ -108,7 +167,7 @@ export async function resetExcursionsToDefault(): Promise<Excursion[]> {
  */
 export async function fetchMediaLibrary(): Promise<MediaItem[]> {
   try {
-    const res = await fetch('/api/media');
+    const res = await fetch('/api/media', { cache: 'no-store' });
     if (res.ok) {
       return await res.json();
     }

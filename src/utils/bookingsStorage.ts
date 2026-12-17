@@ -25,7 +25,7 @@ export function loadBookings(initialFallback: Booking[] = []): Booking[] {
  */
 export async function fetchBookingsAsync(fallback: Booking[] = []): Promise<Booking[]> {
   try {
-    const res = await fetch('/api/bookings');
+    const res = await fetch('/api/bookings', { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {

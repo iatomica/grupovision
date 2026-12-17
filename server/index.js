@@ -77,11 +77,23 @@ function getExcursions() {
   }
 }
 
+// Atomic JSON writer with rolling .bak snapshot
+function writeJsonAtomic(filePath, data) {
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.copyFileSync(filePath, `${filePath}.bak`);
+    }
+  } catch (bakErr) {
+    console.warn(`[Server] Could not create .bak for ${path.basename(filePath)}:`, bakErr.message);
+  }
+  const tempPath = `${filePath}.tmp`;
+  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tempPath, filePath);
+}
+
 // Helper to write excursions atomically
 function saveExcursions(data) {
-  const tempPath = `${EXCURSIONS_FILE}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tempPath, EXCURSIONS_FILE);
+  writeJsonAtomic(EXCURSIONS_FILE, data);
 }
 
 // Helpers for site content
@@ -99,9 +111,7 @@ function getSiteContent() {
 }
 
 function saveSiteContent(data) {
-  const tempPath = `${SITE_CONTENT_FILE}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tempPath, SITE_CONTENT_FILE);
+  writeJsonAtomic(SITE_CONTENT_FILE, data);
 }
 
 // Helpers for bookings
@@ -122,14 +132,20 @@ function getBookings() {
 }
 
 function saveBookings(data) {
-  const tempPath = `${BOOKINGS_FILE}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tempPath, BOOKINGS_FILE);
+  writeJsonAtomic(BOOKINGS_FILE, data);
 }
 
 // Middleware
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
+
+// Prevent browsers or reverse proxies from caching API responses (prices, CMS, bookings)
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
 
 // Static file hosting
 app.use('/uploads', express.static(UPLOADS_DIR));
@@ -166,8 +182,8 @@ app.get('/api/excursions', (req, res) => {
 app.put('/api/excursions', (req, res) => {
   try {
     const data = req.body;
-    if (!Array.isArray(data)) {
-      return res.status(400).json({ error: 'El cuerpo debe ser una lista de excursiones' });
+    if (!Array.isArray(data) || data.length === 0) {
+      return res.status(400).json({ error: 'El cuerpo debe ser una lista no vacía de excursiones' });
     }
     saveExcursions(data);
     res.json({ success: true, count: data.length });
@@ -358,7 +374,7 @@ function getMediaFolders() {
 
 function saveMediaFolders(folders) {
   try {
-    fs.writeFileSync(MEDIA_FOLDERS_FILE, JSON.stringify(folders, null, 2), 'utf8');
+    writeJsonAtomic(MEDIA_FOLDERS_FILE, folders);
   } catch (e) {
     console.error('[Media] Error saving media-folders.json:', e);
   }
@@ -563,6 +579,37 @@ app.delete('/api/media/:filename', (req, res) => {
 });
 
 // ==========================================
+// STORAGE HEALTH & DIAGNOSTICS
+// ==========================================
+app.get('/api/health/storage', (req, res) => {
+  try {
+    const statInfo = (p) => {
+      if (!fs.existsSync(p)) return { exists: false };
+      const st = fs.statSync(p);
+      return { exists: true, sizeBytes: st.size, updatedAt: st.mtime.toISOString() };
+    };
+    const uploads = fs.existsSync(UPLOADS_DIR)
+      ? fs.readdirSync(UPLOADS_DIR).filter(f => f.endsWith('.webp'))
+      : [];
+    res.json({
+      ok: true,
+      dataDir: DATA_DIR,
+      excursionsCount: getExcursions().length,
+      bookingsCount: getBookings().length,
+      uploadsCount: uploads.length,
+      files: {
+        excursions: statInfo(EXCURSIONS_FILE),
+        siteContent: statInfo(SITE_CONTENT_FILE),
+        bookings: statInfo(BOOKINGS_FILE),
+        mediaFolders: statInfo(MEDIA_FOLDERS_FILE)
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// ==========================================
 // ADMINISTRATIVE BACKUP & RESTORE
 // ==========================================
 app.get('/api/admin/backup', (req, res) => {
@@ -571,7 +618,9 @@ app.get('/api/admin/backup', (req, res) => {
       timestamp: new Date().toISOString(),
       app: 'Grupo Visión Bariloche',
       excursions: getExcursions(),
-      siteContent: getSiteContent()
+      siteContent: getSiteContent(),
+      bookings: getBookings(),
+      mediaFolders: getMediaFolders()
     };
     res.setHeader('Content-Disposition', `attachment; filename=grupovision_backup_${Date.now()}.json`);
     res.setHeader('Content-Type', 'application/json');
@@ -584,12 +633,18 @@ app.get('/api/admin/backup', (req, res) => {
 
 app.post('/api/admin/restore', (req, res) => {
   try {
-    const { excursions, siteContent } = req.body;
+    const { excursions, siteContent, bookings, mediaFolders } = req.body;
     if (Array.isArray(excursions) && excursions.length > 0) {
       saveExcursions(excursions);
     }
     if (siteContent && typeof siteContent === 'object') {
       saveSiteContent(siteContent);
+    }
+    if (Array.isArray(bookings)) {
+      saveBookings(bookings);
+    }
+    if (mediaFolders && typeof mediaFolders === 'object') {
+      saveMediaFolders(mediaFolders);
     }
     res.json({ success: true, message: 'Copia de seguridad restaurada correctamente' });
   } catch (err) {
