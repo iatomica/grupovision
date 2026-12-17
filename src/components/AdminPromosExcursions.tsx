@@ -29,7 +29,11 @@ import {
   Eye,
   EyeOff,
   CalendarDays,
-  Check
+  Check,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  GripVertical
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Excursion, ExcursionShift, ExcursionTranslations } from '../data/excursionsData';
@@ -47,6 +51,8 @@ interface AdminPromosExcursionsProps {
   onDeleteExcursion: (id: string) => void;
   onResetCatalog: () => void;
   onBackupRestored?: () => Promise<void> | void;
+  canReorder?: boolean;
+  onReorderExcursions?: (orderedIds: string[]) => Promise<boolean> | boolean;
 }
 
 const PRESET_IMAGES = [
@@ -103,12 +109,61 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
   onSaveExcursion,
   onDeleteExcursion,
   onResetCatalog,
-  onBackupRestored
+  onBackupRestored,
+  canReorder = false,
+  onReorderExcursions
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('Todas');
   const [isBackupBusy, setIsBackupBusy] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement>(null);
+
+  // Minimalist Reorder Modal State (Admin only)
+  const [isReorderModalOpen, setIsReorderModalOpen] = useState(false);
+  const [reorderDraft, setReorderDraft] = useState<Excursion[]>([]);
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [isSavingOrder, setIsSavingOrder] = useState(false);
+  const [reorderError, setReorderError] = useState<string | null>(null);
+
+  const handleOpenReorderModal = () => {
+    setReorderDraft([...excursions]);
+    setDraggedIndex(null);
+    setDragOverIndex(null);
+    setReorderError(null);
+    setIsReorderModalOpen(true);
+  };
+
+  const moveDraftItem = (fromIndex: number, toIndex: number) => {
+    if (toIndex < 0 || toIndex >= reorderDraft.length || fromIndex === toIndex) return;
+    setReorderDraft(prev => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  };
+
+  const hasOrderChanged = useMemo(() => {
+    if (reorderDraft.length !== excursions.length) return false;
+    return reorderDraft.some((item, idx) => item.id !== excursions[idx]?.id);
+  }, [reorderDraft, excursions]);
+
+  const handleSaveOrder = async () => {
+    if (!onReorderExcursions) return;
+    setReorderError(null);
+    setIsSavingOrder(true);
+    try {
+      const ok = await onReorderExcursions(reorderDraft.map(e => e.id));
+      if (!ok) {
+        setReorderError('No se pudo guardar el orden en el servidor. Verificá tu sesión de Administrador.');
+        return;
+      }
+      setIsReorderModalOpen(false);
+    } finally {
+      setIsSavingOrder(false);
+    }
+  };
 
   const handleDownloadBackup = async () => {
     setIsBackupBusy(true);
@@ -837,6 +892,18 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
             <Plus className="w-4 h-4" />
             Nueva Excursión
           </button>
+
+          {canReorder && onReorderExcursions && (
+            <button
+              type="button"
+              onClick={handleOpenReorderModal}
+              className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white font-semibold text-xs rounded-2xl border border-slate-700/80 flex items-center justify-center gap-2 transition-all cursor-pointer"
+              title="Ordenar cómo aparecen las excursiones en el Home y en el catálogo"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#00A896]" />
+              Ordenar
+            </button>
+          )}
           
           <button
             type="button"
@@ -2994,6 +3061,155 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
       </AnimatePresence>
 
       {/* ========================================================================= */}
+
+      {/* Minimalist Reorder Modal (Admin Only) */}
+      <AnimatePresence>
+        {isReorderModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-xl max-h-[85vh] flex flex-col overflow-hidden"
+            >
+              <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                    <ArrowUpDown className="w-4 h-4 text-[#00A896]" />
+                    <span>Ordenar Excursiones</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Arrastrá las filas o usá las flechas. Este orden se aplica al Home y al catálogo.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsReorderModalOpen(false)}
+                  className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="overflow-y-auto px-4 py-3 space-y-1.5 flex-1">
+                {(() => {
+                  let visibleCounter = 0;
+                  return reorderDraft.map((item, idx) => {
+                    const isVisibleInHome = item.isPublished !== false || item.category === 'Fuera de Temporada';
+                    if (isVisibleInHome) visibleCounter += 1;
+                    const homePage = isVisibleInHome ? Math.ceil(visibleCounter / 6) : null;
+                    const isDragging = draggedIndex === idx;
+                    const isDragOver = dragOverIndex === idx && draggedIndex !== idx;
+
+                    return (
+                      <div
+                        key={item.id}
+                        draggable
+                        onDragStart={() => setDraggedIndex(idx)}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dragOverIndex !== idx) setDragOverIndex(idx);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (draggedIndex !== null) {
+                            moveDraftItem(draggedIndex, idx);
+                          }
+                          setDraggedIndex(null);
+                          setDragOverIndex(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedIndex(null);
+                          setDragOverIndex(null);
+                        }}
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-2xl border transition-all select-none cursor-grab active:cursor-grabbing ${
+                          isDragging
+                            ? 'opacity-40 border-[#00A896] bg-teal-50/40'
+                            : isDragOver
+                              ? 'border-[#00A896] bg-teal-50/60 shadow-sm'
+                              : 'border-slate-200/80 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <GripVertical className="w-4 h-4 text-slate-300 shrink-0" />
+                        <span className="w-6 text-center font-mono text-[11px] font-bold text-slate-400 shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <img
+                          src={item.image}
+                          alt={item.title}
+                          className="w-9 h-7 rounded-lg object-cover bg-slate-100 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 truncate">{item.title}</div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <span className="text-[10px] text-slate-400 font-medium">{item.category}</span>
+                            {homePage === 1 && (
+                              <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[9px] font-mono font-bold">
+                                Home Pág. 1
+                              </span>
+                            )}
+                            {item.isPublished === false && item.category !== 'Fuera de Temporada' && (
+                              <span className="px-1.5 py-0.2 rounded bg-amber-50 text-amber-700 border border-amber-200/70 text-[9px] font-mono font-bold">
+                                Pausada
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveDraftItem(idx, idx - 1)}
+                            className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                            title="Subir"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === reorderDraft.length - 1}
+                            onClick={() => moveDraftItem(idx, idx + 1)}
+                            className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                            title="Bajar"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+
+              {reorderError && (
+                <div className="mx-6 mb-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                  {reorderError}
+                </div>
+              )}
+
+              <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={isSavingOrder}
+                  onClick={() => setIsReorderModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 text-xs font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasOrderChanged || isSavingOrder}
+                  onClick={handleSaveOrder}
+                  className="px-5 py-2 rounded-xl bg-[#00A896] hover:bg-[#028090] disabled:opacity-50 text-white text-xs font-bold shadow-sm flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isSavingOrder ? 'Guardando...' : 'Guardar Orden'}</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* WordPress-Style Media Library Modal */}
       <MediaLibraryModal

@@ -75,7 +75,7 @@ import {
   getExcursionSeniorPrice,
   getExcursionContent 
 } from './data/translations';
-import { loadExcursions, saveSingleExcursion, deleteSingleExcursion, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
+import { loadExcursions, saveSingleExcursion, deleteSingleExcursion, reorderExcursionsAsync, resetExcursionsToDefault, fetchExcursionsAsync } from './utils/excursionsStorage';
 import { JiraTicketModal, Booking, TicketComment } from './components/JiraTicketModal';
 import { loadBookings, fetchBookingsAsync, saveBookingAsync, deleteBookingAsync } from './utils/bookingsStorage';
 import {
@@ -797,6 +797,21 @@ export default function App() {
         type: 'system'
       });
     }
+  };
+
+  // Handler for Reordering Excursions (Admin only - sends IDs only, never overwrites prices/photos)
+  const handleReorderExcursions = async (orderedIds: string[]): Promise<boolean> => {
+    if (userRole !== 'admin') return false;
+    const reordered = await reorderExcursionsAsync(orderedIds);
+    if (!reordered) return false;
+    setExcursionsList(reordered);
+    setCurrentPage(1);
+    appendActivityLog({
+      user: userName || 'Administrador',
+      action: `Actualizó el orden de visualización del catálogo (${reordered.length} excursiones)`,
+      type: 'system'
+    });
+    return true;
   };
 
   // Handler for Resetting Catalog to Original Factory Data
@@ -1875,6 +1890,8 @@ export default function App() {
               onDeleteExcursion={handleDeleteExcursion}
               onResetCatalog={handleResetCatalog}
               onBackupRestored={syncAllFromServer}
+              canReorder={userRole === 'admin'}
+              onReorderExcursions={handleReorderExcursions}
             />
           )}
 

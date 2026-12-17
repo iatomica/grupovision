@@ -89,6 +89,34 @@ export async function saveSingleExcursion(excursion: Excursion, nextCatalog?: Ex
 }
 
 /**
+ * Reordena el catálogo enviando únicamente los IDs en el orden deseado (PATCH /api/excursions/reorder).
+ * No sobrescribe precios ni fotos en el servidor.
+ */
+export async function reorderExcursionsAsync(orderedIds: string[]): Promise<Excursion[] | null> {
+  try {
+    const res = await fetch('/api/excursions/reorder', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ orderedIds })
+    });
+    if (!res.ok) {
+      console.error('[ExcursionsStorage] Backend rechazó PATCH /api/excursions/reorder:', res.status);
+      return null;
+    }
+    const data = await res.json();
+    if (Array.isArray(data.excursions) && data.excursions.length > 0) {
+      const normalized = data.excursions.map(normalizeExcursion);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      return normalized;
+    }
+    return null;
+  } catch (error) {
+    console.error('[ExcursionsStorage] Error reordenando excursiones:', error);
+    return null;
+  }
+}
+
+/**
  * Elimina UNA sola excursión del backend (DELETE /api/excursions/:id).
  */
 export async function deleteSingleExcursion(id: string, nextCatalog?: Excursion[]): Promise<boolean> {

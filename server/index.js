@@ -421,6 +421,39 @@ app.post('/api/excursions', requireAuth(['admin', 'operador']), (req, res) => {
   }
 });
 
+// PATCH reorder excursions by ID list only (Admin only - never overwrites prices/photos)
+app.patch('/api/excursions/reorder', requireAuth(['admin']), (req, res) => {
+  try {
+    const { orderedIds } = req.body || {};
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      return res.status(400).json({ error: 'Se requiere una lista válida de orderedIds' });
+    }
+    const current = getExcursions();
+    const byId = new Map(current.map(e => [e.id, e]));
+    const seen = new Set();
+    const reordered = [];
+
+    for (const id of orderedIds) {
+      if (typeof id === 'string' && byId.has(id) && !seen.has(id)) {
+        reordered.push(byId.get(id));
+        seen.add(id);
+      }
+    }
+    // Preserve any excursion not listed in orderedIds at the end so nothing is ever lost
+    for (const item of current) {
+      if (!seen.has(item.id)) {
+        reordered.push(item);
+      }
+    }
+
+    saveExcursions(reordered);
+    res.json({ success: true, count: reordered.length, excursions: reordered });
+  } catch (err) {
+    console.error('[Server] Error reordering excursions:', err);
+    res.status(500).json({ error: 'Error al reordenar excursiones' });
+  }
+});
+
 // DELETE single excursion
 app.delete('/api/excursions/:id', requireAuth(['admin', 'operador']), (req, res) => {
   try {
