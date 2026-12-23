@@ -8,6 +8,7 @@ import {
   DollarSign, 
   Save, 
   RotateCcw,
+  RefreshCw,
   Star,
   Plus,
   Trash2,
@@ -325,6 +326,9 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
   const [editingRangeGroup, setEditingRangeGroup] = useState<BlockedDateGroup | null>(null);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [formMinBookingAdvanceHours, setFormMinBookingAdvanceHours] = useState<number>(24);
+  const [formRescheduleMinHours, setFormRescheduleMinHours] = useState<number>(24);
+  const [formMaxReschedules, setFormMaxReschedules] = useState<number>(2);
+  const [formRefundMinHours, setFormRefundMinHours] = useState<number>(48);
   const [newGalleryUrl, setNewGalleryUrl] = useState<string>('');
   const [mediaModalMode, setMediaModalMode] = useState<'cover' | 'gallery'>('cover');
   const [formShifts, setFormShifts] = useState<ExcursionShift[]>([]);
@@ -460,6 +464,9 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
     setNewBlockedEndDate('');
     setRangeFeedbackMessage(null);
     setFormMinBookingAdvanceHours(24);
+    setFormRescheduleMinHours(24);
+    setFormMaxReschedules(2);
+    setFormRefundMinHours(48);
     setNewGalleryUrl('');
     setFormCustomNote('');
     setFormShifts([
@@ -522,6 +529,9 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
     setExpandedGroupIds({});
     setRangeFeedbackMessage(null);
     setFormMinBookingAdvanceHours(typeof exc.minBookingAdvanceHours === 'number' ? exc.minBookingAdvanceHours : 24);
+    setFormRescheduleMinHours(typeof exc.rescheduleMinHours === 'number' ? exc.rescheduleMinHours : 24);
+    setFormMaxReschedules(typeof exc.maxReschedules === 'number' ? exc.maxReschedules : 2);
+    setFormRefundMinHours(typeof exc.refundMinHours === 'number' ? exc.refundMinHours : 48);
     setNewGalleryUrl('');
     setFormCustomNote(exc.customNote || '');
     setFormShifts(
@@ -809,6 +819,9 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
       operatingDays: formOperatingDays,
       blockedDates: formBlockedDates,
       minBookingAdvanceHours: Number(formMinBookingAdvanceHours) || 24,
+      rescheduleMinHours: Math.max(0, Number(formRescheduleMinHours) || 0),
+      maxReschedules: Math.max(0, Number(formMaxReschedules) || 0),
+      refundMinHours: Math.max(0, Number(formRefundMinHours) || 0),
       customNote: formCustomNote.trim() || undefined
     };
 
@@ -2128,6 +2141,120 @@ export const AdminPromosExcursions: React.FC<AdminPromosExcursionsProps> = ({
                             >
                               72 hs (Expediciones)
                             </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Self-Service Reschedule & Refund Policy Settings */}
+                      <div className="pt-4 border-t border-slate-200/60 space-y-3">
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <label className="block text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <RefreshCw className="w-3.5 h-3.5 text-[#00A896]" />
+                            <span>3B. Autogestión de Reservas ("Mi Reserva": Reprogramación y Reembolsos)</span>
+                          </label>
+                          <span className="px-2.5 py-0.5 rounded-full bg-teal-100 text-teal-800 text-[11px] font-mono font-bold">
+                            Reprog: {formMaxReschedules > 0 ? `${formRescheduleMinHours}h (máx ${formMaxReschedules})` : 'Desactivada'} · Reemb: {formRefundMinHours > 0 ? `${formRefundMinHours}h` : 'Desactivado'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Define la anticipación mínima que necesita el turista para reprogramar fecha/turno o solicitar reembolso desde el portal de autogestión (con código de voucher + apellido). Usá <strong>0</strong> para deshabilitar la opción online en esta excursión.
+                        </p>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                          {/* Reprogramación: horas mínimas */}
+                          <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2">
+                            <span className="text-[11px] font-bold text-slate-700 block">Margen p/ Reprogramar</span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min="0"
+                                max="336"
+                                value={formRescheduleMinHours}
+                                onChange={(e) => setFormRescheduleMinHours(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                className="w-16 px-2 py-1 border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-800 focus:outline-none focus:border-[#00A896]"
+                              />
+                              <span className="text-[11px] text-slate-400 font-mono">hs antes</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1 text-[10px]">
+                              {[12, 24, 48, 72].map((h) => (
+                                <button
+                                  key={h}
+                                  type="button"
+                                  onClick={() => setFormRescheduleMinHours(h)}
+                                  className={`px-2 py-0.5 rounded-md border cursor-pointer ${
+                                    formRescheduleMinHours === h
+                                      ? 'bg-[#00A896] text-white border-[#00A896] font-bold'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {h}h
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* Máximo reprogramaciones */}
+                          <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2">
+                            <span className="text-[11px] font-bold text-slate-700 block">Máx. Reprogramaciones</span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min="0"
+                                max="10"
+                                value={formMaxReschedules}
+                                onChange={(e) => setFormMaxReschedules(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                className="w-16 px-2 py-1 border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-800 focus:outline-none focus:border-[#00A896]"
+                              />
+                              <span className="text-[11px] text-slate-400 font-mono">por voucher</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1 text-[10px]">
+                              {[0, 1, 2, 3].map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() => setFormMaxReschedules(n)}
+                                  className={`px-2 py-0.5 rounded-md border cursor-pointer ${
+                                    formMaxReschedules === n
+                                      ? 'bg-[#00A896] text-white border-[#00A896] font-bold'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {n === 0 ? 'No' : `${n}x`}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* Reembolso: horas mínimas */}
+                          <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2">
+                            <span className="text-[11px] font-bold text-slate-700 block">Margen p/ Pedir Reembolso</span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min="0"
+                                max="720"
+                                value={formRefundMinHours}
+                                onChange={(e) => setFormRefundMinHours(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                className="w-16 px-2 py-1 border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-800 focus:outline-none focus:border-[#00A896]"
+                              />
+                              <span className="text-[11px] text-slate-400 font-mono">hs antes</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1 text-[10px]">
+                              {[0, 24, 48, 72, 96].map((h) => (
+                                <button
+                                  key={h}
+                                  type="button"
+                                  onClick={() => setFormRefundMinHours(h)}
+                                  className={`px-2 py-0.5 rounded-md border cursor-pointer ${
+                                    formRefundMinHours === h
+                                      ? 'bg-rose-600 text-white border-rose-600 font-bold'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {h === 0 ? 'No' : `${h}h`}
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         </div>
                       </div>

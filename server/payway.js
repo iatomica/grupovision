@@ -276,8 +276,89 @@ function validateBookingAmount(bookingData, clientAmount, isAdvisor, getExcursio
   return { valid: true, verifiedAmount: Math.round(amountNum) };
 }
 
-// Server-side anti-overbooking capacity validation before charging the customer's card
-function validateShiftCapacity(bookingData, existingBookings, getExcursions) {
+// Generate a unique, hard-to-guess voucher code (GV-XXXXXX) without ambiguous chars (0/O/1/I)
+const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export function generateUniqueBookingCode(existingBookings = []) {
+  const used = new Set((existingBookings || []).map((b) => String(b.code || '').toUpperCase()));
+  for (let attempt = 0; attempt < 25; attempt++) {
+    let suffix = '';
+    for (let i = 0; i < 6; i++) {
+      suffix += VOUCHER_ALPHABET[crypto.randomInt(0, VOUCHER_ALPHABET.length)];
+    }
+    const candidate = `GV-${suffix}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `GV-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+}
+
+// Execute full or partial refund against official Payway API v2
+// POST /api/v2/payments/{payment_id}/refunds
+export async function refundPaywayPayment(paymentId, amountARS = null) {
+  const cfg = getPaywayConfig();
+  if (!cfg.privateKey) {
+    return {
+      ok: false,
+      error: 'PAYWAY_PRIVATE_KEY no configurada en el servidor.'
+    };
+  }
+  const cleanId = String(paymentId || '').trim();
+  if (!cleanId) {
+    return {
+      ok: false,
+      error: 'Esta reserva no tiene un ID de transacción Payway válido para reembolsar.'
+    };
+  }
+
+  const payload =
+    amountARS !== null && amountARS !== undefined && Number(amountARS) > 0
+      ? { amount: Math.round(Number(amountARS) * 100) }
+      : {};
+  const payloadStr = JSON.stringify(payload);
+
+  const options = {
+    hostname: cfg.apiHost,
+    port: 443,
+    path: `/api/v2/payments/${encodeURIComponent(cleanId)}/refunds`,
+    method: 'POST',
+    headers: {
+      apikey: cfg.privateKey,
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache',
+      'Content-Length': Buffer.byteLength(payloadStr)
+    }
+  };
+
+  try {
+    const res = await httpsRequest(options, payloadStr);
+    const data = res.data || {};
+    const statusStr = String(data.status || '').toLowerCase();
+    const ok = res.status >= 200 && res.status < 300 && (statusStr === 'approved' || statusStr === 'annulled' || Boolean(data.id));
+    if (!ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error: extractPaywayErrorMessage(data, res.status),
+        raw: data
+      };
+    }
+    return {
+      ok: true,
+      refundId: data.id ? String(data.id) : null,
+      status: data.status || 'approved',
+      amount: data.amount ? Number(data.amount) / 100 : null,
+      environment: cfg.environment,
+      raw: data
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || 'Error de conexión con la API de reembolsos de Payway.'
+    };
+  }
+}
+
+// Server-side anti-overbooking capacity validation before charging or rescheduling
+export function validateShiftCapacity(bookingData, existingBookings, getExcursions, excludeBookingId = null) {
   const requestedGuests = Number(bookingData.guests) || 1;
   if (requestedGuests <= 0) {
     return { available: false, error: 'La cantidad de pasajeros debe ser al menos 1.' };
@@ -316,7 +397,10 @@ function validateShiftCapacity(bookingData, existingBookings, getExcursions) {
   const normTitle = String(excursion.title || '').toLowerCase().trim();
   const bookedPax = (existingBookings || [])
     .filter((b) => {
-      if (b.status === 'CANCELADO') return false;
+      if (!b) return false;
+      if (excludeBookingId && (b.id === excludeBookingId || b.code === excludeBookingId)) return false;
+      const st = String(b.status || '').toUpperCase();
+      if (st === 'CANCELADO' || st === 'CANCELADA') return false;
       if (b.date !== bookingData.date) return false;
       const bTitle = String(b.excursionTitle || '').toLowerCase().trim();
       const matchesTitle = bTitle === normTitle || bTitle.includes(normTitle) || normTitle.includes(bTitle);
@@ -465,7 +549,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
     const installments = Math.max(1, Number(payData?.installments) || 1);
     const lastFour = payData?.last_four_digits || '';
 
-    const ticketCode = `GV-${crypto.randomInt(1000, 9999)}`;
+    const ticketCode = generateUniqueBookingCode(getBookings());
     const bookingId = `b-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const createdAt = new Date().toLocaleString('es-AR', {
       dateStyle: 'short',
@@ -511,6 +595,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
       totalPriceUSD: chargedAmount,
       pickupLocation: bookingData.pickupLocation || 'Oficina Central (San Martín 398)',
       status: 'CONFIRMADA',
+      voucherStatus: 'ACTIVA',
       ticketType: 'Reserva',
       priority: session.isAdvisor ? 'ALTA' : 'NORMAL',
       shiftId: bookingData.shiftId,
@@ -838,7 +923,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
       const ticketNumber = payData.status_details?.ticket ? String(payData.status_details.ticket) : null;
       const cardBrand = payData.card_brand || method.brand;
 
-      const ticketCode = `GV-${crypto.randomInt(1000, 9999)}`;
+      const ticketCode = generateUniqueBookingCode(getBookings());
       const bookingId = `b-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
       const createdAt = new Date().toLocaleString('es-AR', {
         dateStyle: 'short',
@@ -883,6 +968,7 @@ export function registerPaywayRoutes(app, { getBookings, saveBookings, getExcurs
         totalPriceUSD: chargedAmount,
         pickupLocation: bookingData.pickupLocation || 'Oficina Central (San Martín 398)',
         status: 'CONFIRMADA',
+        voucherStatus: 'ACTIVA',
         ticketType: 'Reserva',
         priority: isAdvisor ? 'ALTA' : 'NORMAL',
         shiftId: bookingData.shiftId,

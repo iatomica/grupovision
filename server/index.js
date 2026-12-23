@@ -8,6 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { registerPaywayRoutes } from './payway.js';
 import { registerMailerRoutes, sendOperationEmailsAsync } from './mailer.js';
+import { registerSelfServiceRoutes } from './selfService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -781,7 +782,7 @@ app.get('/api/availability', (_req, res) => {
   try {
     const bookings = getBookings();
     const slots = bookings
-      .filter(b => b && b.status !== 'CANCELADO')
+      .filter(b => b && b.status !== 'CANCELADO' && b.status !== 'CANCELADA')
       .map(b => ({
         id: b.id,
         excursionId: b.excursionId,
@@ -825,7 +826,10 @@ app.post('/api/bookings', requireAuth(['admin', 'operador', 'asesor', 'traveler'
     if (existingIndex >= 0) {
       bookings[existingIndex] = { ...bookings[existingIndex], ...newBooking };
     } else {
-      bookings.unshift(newBooking);
+      bookings.unshift({
+        voucherStatus: newBooking.status === 'CANCELADA' ? 'CANCELADA' : 'ACTIVA',
+        ...newBooking
+      });
     }
     saveBookings(bookings);
     console.log(`[Server] Saved booking ${newBooking.id} (Total: ${bookings.length})`);
@@ -892,6 +896,20 @@ registerPaywayRoutes(app, { getBookings, saveBookings, getExcursions, dataDir: D
 // EMAIL NOTIFICATIONS API (Resend)
 // ==========================================
 registerMailerRoutes(app, { getBookings, saveBookings, requireAuth });
+
+// ==========================================
+// PUBLIC SELF-SERVICE CHECK-IN & ADMIN REFUND/RESCHEDULE API
+// ==========================================
+registerSelfServiceRoutes(app, {
+  getBookings,
+  saveBookings,
+  getExcursions,
+  getOperationsState,
+  saveOperationsState,
+  requireAuth,
+  createRateLimiter,
+  authSecret: AUTH_SECRET
+});
 
 // ==========================================
 // MEDIA LIBRARY API (WordPress Style)

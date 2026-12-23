@@ -27,7 +27,10 @@ import {
   ChevronLeft,
   UserCheck,
   Trash2,
-  CreditCard
+  CreditCard,
+  RefreshCw,
+  RotateCcw,
+  History
 } from 'lucide-react';
 
 export interface TicketComment {
@@ -41,9 +44,34 @@ export interface TicketComment {
   attachments?: { name: string; url: string; size: string }[];
 }
 
+export interface RescheduleHistoryEntry {
+  id: string;
+  fromDate: string;
+  fromShift: string;
+  toDate: string;
+  toShift: string;
+  requestedAt: string;
+  by: 'tourist' | 'admin';
+  reason?: string;
+}
+
+export interface RefundRequestInfo {
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'REFUNDED';
+  requestedAt: string;
+  reason?: string;
+  amountARS: number;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  adminNote?: string | null;
+  paywayRefundId?: string | null;
+  paywayRefundStatus?: string | null;
+  method?: 'PAYWAY_API' | 'MANUAL';
+}
+
 export interface Booking {
   id: string;
   code: string;
+  excursionId?: string;
   customerName: string;
   customerEmail: string;
   customerPhone: string;
@@ -52,7 +80,10 @@ export interface Booking {
   guests: number;
   totalPriceUSD: number;
   pickupLocation: string;
-  status: 'BACKLOG' | 'COTIZACION' | 'CONFIRMADA' | 'COMPLETADA';
+  status: 'BACKLOG' | 'COTIZACION' | 'CONFIRMADA' | 'COMPLETADA' | 'CANCELADA';
+  voucherStatus?: 'ACTIVA' | 'REPROGRAMADA' | 'REEMBOLSO_SOLICITADO' | 'REEMBOLSADA' | 'CANCELADA' | 'COMPLETADA';
+  rescheduleHistory?: RescheduleHistoryEntry[];
+  refundRequest?: RefundRequestInfo | null;
   ticketType: 'Reserva' | 'Incidencia' | 'Consulta' | 'Logística' | 'VIP';
   priority: 'ALTA' | 'NORMAL' | 'VIP';
   shiftId?: string;
@@ -140,6 +171,111 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [isResendingEmail, setIsResendingEmail] = useState(false);
   const [emailFeedback, setEmailFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Admin Refund & Reschedule states
+  const [adminRefundNote, setAdminRefundNote] = useState('');
+  const [isProcessingRefund, setIsProcessingRefund] = useState(false);
+  const [refundFeedback, setRefundFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [showAdminReschedule, setShowAdminReschedule] = useState(false);
+  const [adminNewDate, setAdminNewDate] = useState(ticket.date || '');
+  const [adminNewShiftTime, setAdminNewShiftTime] = useState(ticket.shiftTime || '');
+  const [adminRescheduleReason, setAdminRescheduleReason] = useState('');
+  const [isRescheduling, setIsRescheduling] = useState(false);
+
+  const hasPaywayTx =
+    ticket.paymentDetails?.gateway === 'Payway' &&
+    Boolean(ticket.paymentDetails?.transactionId);
+
+  const handleAdminApproveRefund = async (usePayway: boolean) => {
+    if (isProcessingRefund) return;
+    const confirmMsg = usePayway
+      ? `¿Confirmás APROBAR y ejecutar el REEMBOLSO vía Payway por $${Number(ticket.refundRequest?.amountARS || ticket.totalPriceUSD || 0).toLocaleString('es-AR')} ARS para el voucher ${ticket.code}? Esta acción devuelve el dinero al medio de pago y libera los cupos.`
+      : `¿Confirmás registrar el reembolso manual/administrativo y cancelar el voucher ${ticket.code}? Esto liberará los cupos del calendario.`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setIsProcessingRefund(true);
+    setRefundFeedback(null);
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(ticket.id)}/refund/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ usePayway, adminNote: adminRefundNote.trim() })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok && data.booking) {
+        onUpdateTicket(data.booking);
+        setAdminRefundNote('');
+        setRefundFeedback({
+          type: 'ok',
+          text: data.paywayRefund?.refundId
+            ? `Reembolso aprobado en Payway (ID: ${data.paywayRefund.refundId}). Cupos liberados.`
+            : 'Reembolso aprobado y cupos liberados.'
+        });
+      } else {
+        setRefundFeedback({ type: 'err', text: data.error || 'No se pudo procesar el reembolso.' });
+      }
+    } catch (err: any) {
+      setRefundFeedback({ type: 'err', text: err?.message || 'Error de conexión al reembolsar.' });
+    } finally {
+      setIsProcessingRefund(false);
+    }
+  };
+
+  const handleAdminRejectRefund = async () => {
+    if (isProcessingRefund) return;
+    setIsProcessingRefund(true);
+    setRefundFeedback(null);
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(ticket.id)}/refund/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ adminNote: adminRefundNote.trim() })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok && data.booking) {
+        onUpdateTicket(data.booking);
+        setAdminRefundNote('');
+        setRefundFeedback({ type: 'ok', text: 'Solicitud de reembolso rechazada. El voucher vuelve a estado activo.' });
+      } else {
+        setRefundFeedback({ type: 'err', text: data.error || 'No se pudo rechazar la solicitud.' });
+      }
+    } catch (err: any) {
+      setRefundFeedback({ type: 'err', text: err?.message || 'Error de conexión.' });
+    } finally {
+      setIsProcessingRefund(false);
+    }
+  };
+
+  const handleAdminRescheduleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isRescheduling || !adminNewDate) return;
+    setIsRescheduling(true);
+    setRefundFeedback(null);
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(ticket.id)}/reschedule`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          date: adminNewDate,
+          shiftTime: adminNewShiftTime.trim() || ticket.shiftTime || null,
+          reason: adminRescheduleReason.trim()
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok && data.booking) {
+        onUpdateTicket(data.booking);
+        setShowAdminReschedule(false);
+        setAdminRescheduleReason('');
+        setRefundFeedback({ type: 'ok', text: `Voucher reprogramado al ${data.booking.date}. Email enviado al pasajero.` });
+      } else {
+        setRefundFeedback({ type: 'err', text: data.error || 'No se pudo reprogramar.' });
+      }
+    } catch (err: any) {
+      setRefundFeedback({ type: 'err', text: err?.message || 'Error de conexión.' });
+    } finally {
+      setIsRescheduling(false);
+    }
+  };
 
   const handleResendVoucherEmail = async () => {
     if (isResendingEmail) return;
@@ -506,6 +642,203 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
                       <Send className="w-3.5 h-3.5 text-[#00A896]" />
                       <span>{isResendingEmail ? 'Enviando...' : 'Reenviar Voucher'}</span>
                     </button>
+                  </div>
+                )}
+
+                {/* Panel de Autogestión: Estado del Voucher, Reprogramaciones y Reembolso Payway (Solo Admin/Operador) */}
+                {(userRole === 'admin' || userRole === 'operador') && (
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <RefreshCw className="w-4 h-4 text-[#00A896]" />
+                        <span className="text-[11px] font-mono uppercase font-extrabold text-slate-800">
+                          Gestión de Voucher, Reprogramación &amp; Reembolso (Payway)
+                        </span>
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                          ticket.voucherStatus === 'REEMBOLSO_SOLICITADO'
+                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                            : ticket.voucherStatus === 'REEMBOLSADA'
+                              ? 'bg-purple-100 text-purple-800 border-purple-200'
+                              : ticket.voucherStatus === 'CANCELADA' || ticket.status === 'CANCELADA'
+                                ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                : ticket.voucherStatus === 'REPROGRAMADA'
+                                  ? 'bg-blue-100 text-blue-800 border-blue-200'
+                                  : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                        }`}
+                      >
+                        {ticket.voucherStatus || (ticket.status === 'CANCELADA' ? 'CANCELADA' : 'ACTIVA')}
+                      </span>
+                    </div>
+
+                    {refundFeedback && (
+                      <div
+                        className={`p-2.5 rounded-xl text-xs font-semibold border ${
+                          refundFeedback.type === 'ok'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                        }`}
+                      >
+                        {refundFeedback.text}
+                      </div>
+                    )}
+
+                    {/* Refund Request Detail */}
+                    {ticket.refundRequest && (
+                      <div
+                        className={`p-3 rounded-xl border text-xs space-y-1 ${
+                          ticket.refundRequest.status === 'PENDING'
+                            ? 'bg-amber-50 border-amber-200 text-amber-950'
+                            : ticket.refundRequest.status === 'REFUNDED' || ticket.refundRequest.status === 'APPROVED'
+                              ? 'bg-purple-50 border-purple-200 text-purple-950'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <div className="font-bold flex items-center justify-between gap-2">
+                          <span>
+                            Solicitud de Reembolso: {ticket.refundRequest.status} · ${Number(ticket.refundRequest.amountARS || 0).toLocaleString('es-AR')} ARS
+                          </span>
+                          <span className="text-[10px] font-mono opacity-75">
+                            {new Date(ticket.refundRequest.requestedAt).toLocaleString('es-AR')}
+                          </span>
+                        </div>
+                        {ticket.refundRequest.reason && (
+                          <div><strong>Motivo pasajero:</strong> {ticket.refundRequest.reason}</div>
+                        )}
+                        {ticket.refundRequest.paywayRefundId && (
+                          <div className="font-mono text-[11px]">
+                            Payway Refund ID: <strong>{ticket.refundRequest.paywayRefundId}</strong>
+                          </div>
+                        )}
+                        {ticket.refundRequest.adminNote && (
+                          <div><strong>Nota Admin:</strong> {ticket.refundRequest.adminNote}</div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Reschedule History */}
+                    {ticket.rescheduleHistory && ticket.rescheduleHistory.length > 0 && (
+                      <div className="space-y-1">
+                        <span className="text-[10px] font-mono uppercase text-slate-400 font-bold flex items-center gap-1">
+                          <History className="w-3 h-3" /> Historial de Reprogramaciones ({ticket.rescheduleHistory.length})
+                        </span>
+                        {ticket.rescheduleHistory.map((h) => (
+                          <div key={h.id} className="text-[11px] bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 flex flex-wrap justify-between gap-1">
+                            <span>
+                              <span className="line-through text-slate-400">{h.fromDate} ({h.fromShift})</span> → <strong>{h.toDate} ({h.toShift})</strong>
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400">
+                              {h.by === 'admin' ? 'Admin' : 'Turista'} · {new Date(h.requestedAt).toLocaleDateString('es-AR')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Admin Actions */}
+                    {userRole === 'admin' && ticket.voucherStatus !== 'REEMBOLSADA' && (
+                      <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                        <input
+                          type="text"
+                          value={adminRefundNote}
+                          onChange={(e) => setAdminRefundNote(e.target.value)}
+                          placeholder="Nota administrativa (opcional, se envía al pasajero al aprobar/rechazar)..."
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:border-[#00A896]"
+                        />
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {hasPaywayTx ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isProcessingRefund}
+                                onClick={() => handleAdminApproveRefund(true)}
+                                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>{isProcessingRefund ? 'Procesando Payway...' : 'Aprobar y Reembolsar vía Payway'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isProcessingRefund}
+                                onClick={() => handleAdminApproveRefund(false)}
+                                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 font-bold text-[11px] cursor-pointer"
+                              >
+                                Reembolso Manual
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isProcessingRefund}
+                              onClick={() => handleAdminApproveRefund(false)}
+                              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>{isProcessingRefund ? 'Procesando...' : 'Aprobar Reembolso / Cancelar'}</span>
+                            </button>
+                          )}
+
+                          {ticket.refundRequest?.status === 'PENDING' && (
+                            <button
+                              type="button"
+                              disabled={isProcessingRefund}
+                              onClick={handleAdminRejectRefund}
+                              className="px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 disabled:opacity-50 text-amber-900 font-bold text-[11px] cursor-pointer"
+                            >
+                              Rechazar Solicitud
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdminNewDate(ticket.date);
+                              setAdminNewShiftTime(ticket.shiftTime || '');
+                              setShowAdminReschedule((v) => !v);
+                            }}
+                            className="px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer ml-auto"
+                          >
+                            <Calendar className="w-3.5 h-3.5" />
+                            <span>Reprogramar (Admin)</span>
+                          </button>
+                        </div>
+
+                        {showAdminReschedule && (
+                          <form onSubmit={handleAdminRescheduleSubmit} className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="date"
+                              required
+                              value={adminNewDate}
+                              onChange={(e) => setAdminNewDate(e.target.value)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Horario (ej. 09:00 hs)"
+                              value={adminNewShiftTime}
+                              onChange={(e) => setAdminNewShiftTime(e.target.value)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                            />
+                            <button
+                              type="submit"
+                              disabled={isRescheduling}
+                              className="px-3 py-1.5 rounded-lg bg-[#00A896] hover:bg-[#028090] text-white font-bold text-xs cursor-pointer"
+                            >
+                              {isRescheduling ? 'Guardando...' : 'Confirmar Cambio'}
+                            </button>
+                            <input
+                              type="text"
+                              placeholder="Motivo del cambio (opcional)"
+                              value={adminRescheduleReason}
+                              onChange={(e) => setAdminRescheduleReason(e.target.value)}
+                              className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                            />
+                          </form>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

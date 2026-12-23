@@ -45,8 +45,8 @@ export function getBookedPaxForShift(
 
   return bookings
     .filter(b => {
-      // Ignorar cancelados si existieran
-      if ((b as any).status === 'CANCELADO') return false;
+      // Ignorar cancelados/reembolsados si existieran
+      if ((b as any).status === 'CANCELADO' || (b as any).status === 'CANCELADA') return false;
 
       const bTitle = (b.excursionTitle || '').toLowerCase().trim();
       const matchesTitle = bTitle === normTitle || bTitle.includes(normTitle) || normTitle.includes(bTitle);

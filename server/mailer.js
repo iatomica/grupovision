@@ -98,7 +98,7 @@ function sendViaResend({ to, subject, html, text }, cfg) {
 // =========================================================================
 // HTML TEMPLATE 1: VOUCHER OFICIAL PARA EL PASAJERO / COMPRADOR
 // =========================================================================
-function buildCustomerVoucherHtml(booking) {
+function buildCustomerVoucherHtml(booking, appUrl = 'https://gv-pay.iatomica.com') {
   const amountARS = Number(booking.totalPriceUSD || booking.paymentDetails?.amount || 0);
   const formattedAmount = `$${amountARS.toLocaleString('es-AR')} ARS`;
   const pd = booking.paymentDetails || {};
@@ -221,13 +221,17 @@ function buildCustomerVoucherHtml(booking) {
             </td>
           </tr>` : ''}
 
-          <!-- WhatsApp CTA -->
+          <!-- Self-service & WhatsApp CTAs -->
           <tr>
             <td align="center" style="padding:16px 32px 24px 32px;">
-              <a href="https://wa.me/5492944712818?text=${waText}" style="display:inline-block;background:#00A896;color:#ffffff;text-decoration:none;font-weight:800;font-size:14px;padding:13px 26px;border-radius:12px;">
+              <a href="${escapeHtml(appUrl)}/?voucher=${encodeURIComponent(booking.code || '')}" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:800;font-size:13px;padding:12px 24px;border-radius:12px;margin:0 6px 10px 6px;">
+                Gestionar / Reprogramar mi Reserva
+              </a>
+              <a href="https://wa.me/5492944712818?text=${waText}" style="display:inline-block;background:#00A896;color:#ffffff;text-decoration:none;font-weight:800;font-size:13px;padding:12px 24px;border-radius:12px;margin:0 6px 10px 6px;">
                 Coordinar Pick-up por WhatsApp
               </a>
-              <p style="font-size:12px;color:#64748b;margin:14px 0 0 0;line-height:1.5;">
+              <p style="font-size:12px;color:#64748b;margin:10px 0 0 0;line-height:1.5;">
+                Para autogestionar tu reserva ingresá tu código <strong style="font-family:monospace;">${escapeHtml(booking.code)}</strong> y tu apellido en nuestra web.<br />
                 Nuestro equipo receptivo te confirmará el horario exacto de búsqueda por tu alojamiento.<br />
                 Oficina Central: Av. San Martín 398, San Carlos de Bariloche · Tel: +54 9 2944 71-2818
               </p>
@@ -383,7 +387,7 @@ export async function sendCustomerVoucherEmail(booking, overrideEmail = null) {
   }
 
   const subject = `Voucher Confirmado ${booking.code} — ${booking.excursionTitle} (${booking.date}) | Grupo Visión`;
-  const html = buildCustomerVoucherHtml(booking);
+  const html = buildCustomerVoucherHtml(booking, cfg.appUrl);
   const text = `¡Hola ${booking.customerName}! Tu reserva ${booking.code} para "${booking.excursionTitle}" el ${booking.date} (${booking.shiftTime || 'Salida programada'}, ${booking.guests} pax) está CONFIRMADA. Pick-up: ${booking.pickupLocation}. Total abonado: $${Number(booking.totalPriceUSD || 0).toLocaleString('es-AR')} ARS.`;
 
   const res = await sendViaResend({ to: recipient, subject, html, text }, cfg);
@@ -546,4 +550,117 @@ export function registerMailerRoutes(app, { getBookings, saveBookings, requireAu
 
     res.status(result.ok ? 200 : 502).json(result);
   });
+}
+
+// =========================================================================
+// SELF-SERVICE NOTIFICATIONS: RESCHEDULE & REFUND FLOWS (Non-blocking)
+// =========================================================================
+export function sendRescheduleEmailsAsync(booking, entry) {
+  const cfg = getMailerConfig();
+  if (!cfg.enabled) return;
+
+  const manageUrl = `${cfg.appUrl}/?voucher=${encodeURIComponent(booking.code || '')}`;
+  const customerHtml = `
+    <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+      <div style="background:#0f172a;color:#ffffff;padding:24px 28px;">
+        <div style="font-size:11px;letter-spacing:1.2px;color:#5eead4;font-weight:700;text-transform:uppercase;">Grupo Visión Bariloche · Reprogramación Confirmada</div>
+        <h2 style="margin:6px 0 0 0;font-size:20px;">Tu reserva ${escapeHtml(booking.code)} fue reprogramada</h2>
+      </div>
+      <div style="padding:24px 28px;color:#334155;font-size:14px;line-height:1.6;">
+        <p style="margin-top:0;">Hola <strong>${escapeHtml(booking.customerName)}</strong>,</p>
+        <p>Confirmamos el cambio de fecha/turno para tu excursión <strong>${escapeHtml(booking.excursionTitle)}</strong>:</p>
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin:14px 0;">
+          <div style="font-size:12px;color:#64748b;text-decoration:line-through;">Anterior: ${escapeHtml(entry.fromDate)} · ${escapeHtml(entry.fromShift || 'Salida programada')}</div>
+          <div style="font-size:15px;color:#0f172a;font-weight:800;margin-top:4px;">Nueva salida: ${escapeHtml(entry.toDate)} · ${escapeHtml(entry.toShift || 'Salida programada')}</div>
+          <div style="font-size:12px;color:#475569;margin-top:4px;">Pasajeros: ${escapeHtml(booking.guests)} pax · Voucher: <strong>${escapeHtml(booking.code)}</strong></div>
+        </div>
+        <div style="text-align:center;margin-top:20px;">
+          <a href="${escapeHtml(manageUrl)}" style="display:inline-block;background:#00A896;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:10px;">Ver mi Reserva Actualizada</a>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (isValidEmail(booking.customerEmail)) {
+    sendViaResend(
+      {
+        to: booking.customerEmail.trim(),
+        subject: `Reprogramación confirmada · Voucher ${booking.code} — ${booking.excursionTitle}`,
+        html: customerHtml,
+        text: `Reserva ${booking.code} reprogramada para ${entry.toDate} (${entry.toShift || ''}).`
+      },
+      cfg
+    ).catch(() => {});
+  }
+
+  if (cfg.adminTo.length > 0) {
+    sendViaResend(
+      {
+        to: cfg.adminTo,
+        subject: `[Reprogramación] ${booking.code} · ${booking.customerName} (${entry.fromDate} → ${entry.toDate})`,
+        html: `<div style="font-family:sans-serif;padding:16px;"><h3>🔄 Reprogramación de Voucher ${escapeHtml(booking.code)}</h3><p><strong>Pasajero:</strong> ${escapeHtml(booking.customerName)} (${escapeHtml(booking.customerEmail || '-')})</p><p><strong>Excursión:</strong> ${escapeHtml(booking.excursionTitle)} (${escapeHtml(booking.guests)} pax)</p><p><strong>Cambio:</strong> ${escapeHtml(entry.fromDate)} (${escapeHtml(entry.fromShift || '-')}) → <strong>${escapeHtml(entry.toDate)} (${escapeHtml(entry.toShift || '-')})</strong></p><p><strong>Realizado por:</strong> ${escapeHtml(entry.by === 'admin' ? 'Administrador' : 'Turista (Autogestión)')}</p>${entry.reason ? `<p><strong>Motivo:</strong> ${escapeHtml(entry.reason)}</p>` : ''}</div>`,
+        text: `Reprogramación ${booking.code}: ${entry.fromDate} -> ${entry.toDate}.`
+      },
+      cfg
+    ).catch(() => {});
+  }
+}
+
+export function sendRefundRequestedEmailsAsync(booking, refundReq) {
+  const cfg = getMailerConfig();
+  if (!cfg.enabled) return;
+
+  const amountStr = `$${Number(refundReq.amountARS || booking.totalPriceUSD || 0).toLocaleString('es-AR')} ARS`;
+
+  if (isValidEmail(booking.customerEmail)) {
+    sendViaResend(
+      {
+        to: booking.customerEmail.trim(),
+        subject: `Recibimos tu solicitud de reembolso · Voucher ${booking.code}`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;"><div style="background:#0f172a;color:#fff;padding:22px 26px;"><h2 style="margin:0;font-size:19px;">Solicitud de reembolso registrada (${escapeHtml(booking.code)})</h2></div><div style="padding:22px 26px;color:#334155;font-size:14px;line-height:1.6;"><p>Hola <strong>${escapeHtml(booking.customerName)}</strong>,</p><p>Recibimos tu solicitud de reembolso para <strong>${escapeHtml(booking.excursionTitle)}</strong> (${escapeHtml(booking.date)}) por <strong>${escapeHtml(amountStr)}</strong>.</p><p>Nuestro equipo administrativo la revisará a la brevedad y te notificaremos por este mismo correo una vez procesada.</p></div></div>`,
+        text: `Recibimos tu solicitud de reembolso para ${booking.code} (${booking.excursionTitle}).`
+      },
+      cfg
+    ).catch(() => {});
+  }
+
+  if (cfg.adminTo.length > 0) {
+    sendViaResend(
+      {
+        to: cfg.adminTo,
+        subject: `[URGENTE · Solicitud de Reembolso] ${booking.code} · ${booking.customerName} (${amountStr})`,
+        html: `<div style="font-family:sans-serif;padding:16px;"><h3>💸 Nueva Solicitud de Reembolso — ${escapeHtml(booking.code)}</h3><p><strong>Pasajero:</strong> ${escapeHtml(booking.customerName)} (${escapeHtml(booking.customerEmail || '-')})</p><p><strong>Excursión:</strong> ${escapeHtml(booking.excursionTitle)} · Salida ${escapeHtml(booking.date)} (${escapeHtml(booking.guests)} pax)</p><p><strong>Monto:</strong> ${escapeHtml(amountStr)}</p><p><strong>Motivo:</strong> ${escapeHtml(refundReq.reason || 'Sin especificar')}</p><p>Ingresá al Panel Admin → Operaciones → <strong>Vouchers &amp; Reembolsos</strong> para aprobar (vía Payway) o rechazar la solicitud.</p></div>`,
+        text: `Solicitud de reembolso ${booking.code} por ${amountStr}. Motivo: ${refundReq.reason || '-'}`
+      },
+      cfg
+    ).catch(() => {});
+  }
+}
+
+export function sendRefundResolvedEmailsAsync(booking, refundReq) {
+  const cfg = getMailerConfig();
+  if (!cfg.enabled || !isValidEmail(booking.customerEmail)) return;
+
+  const isApproved = refundReq.status === 'REFUNDED' || refundReq.status === 'APPROVED';
+  const amountStr = `$${Number(refundReq.amountARS || booking.totalPriceUSD || 0).toLocaleString('es-AR')} ARS`;
+
+  const subject = isApproved
+    ? `Reembolso aprobado y procesado · Voucher ${booking.code}`
+    : `Actualización sobre tu solicitud de reembolso · Voucher ${booking.code}`;
+
+  const html = isApproved
+    ? `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;"><div style="background:#065f46;color:#fff;padding:22px 26px;"><h2 style="margin:0;font-size:19px;">✅ Reembolso Aprobado · ${escapeHtml(booking.code)}</h2></div><div style="padding:22px 26px;color:#334155;font-size:14px;line-height:1.6;"><p>Hola <strong>${escapeHtml(booking.customerName)}</strong>,</p><p>Tu solicitud de reembolso por <strong>${escapeHtml(amountStr)}</strong> correspondiente a <strong>${escapeHtml(booking.excursionTitle)}</strong> fue aprobada y procesada.</p>${refundReq.paywayRefundId ? `<p>ID de devolución Payway: <strong style="font-family:monospace;">${escapeHtml(refundReq.paywayRefundId)}</strong> (la acreditación en el resumen de tu tarjeta depende del banco emisor).</p>` : ''}${refundReq.adminNote ? `<p><strong>Nota de Grupo Visión:</strong> ${escapeHtml(refundReq.adminNote)}</p>` : ''}</div></div>`
+    : `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;"><div style="background:#7f1d1d;color:#fff;padding:22px 26px;"><h2 style="margin:0;font-size:19px;">Resolución sobre tu solicitud · ${escapeHtml(booking.code)}</h2></div><div style="padding:22px 26px;color:#334155;font-size:14px;line-height:1.6;"><p>Hola <strong>${escapeHtml(booking.customerName)}</strong>,</p><p>No pudimos aprobar la solicitud de reembolso para tu reserva <strong>${escapeHtml(booking.code)}</strong> (${escapeHtml(booking.excursionTitle)}). Tu voucher continúa activo.</p>${refundReq.adminNote ? `<p><strong>Detalle del equipo:</strong> ${escapeHtml(refundReq.adminNote)}</p>` : ''}<p>Si necesitás asistencia adicional, escribinos por WhatsApp.</p></div></div>`;
+
+  sendViaResend(
+    {
+      to: booking.customerEmail.trim(),
+      subject,
+      html,
+      text: isApproved
+        ? `Tu reembolso de ${booking.code} (${amountStr}) fue aprobado.${refundReq.paywayRefundId ? ` ID Payway: ${refundReq.paywayRefundId}` : ''}`
+        : `Tu solicitud de reembolso de ${booking.code} no pudo ser aprobada. ${refundReq.adminNote || ''}`
+    },
+    cfg
+  ).catch(() => {});
 }

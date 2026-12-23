@@ -61,7 +61,10 @@ import {
   AlertCircle,
   KeyRound,
   ChevronDown,
-  Trash2
+  Trash2,
+  Ticket,
+  RefreshCw,
+  RotateCcw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -97,6 +100,7 @@ import {
   pushActivityLogAsync
 } from './utils/operationsStorage';
 import { DeleteBookingConfirmModal } from './components/DeleteBookingConfirmModal';
+import { ManageBookingModal } from './components/ManageBookingModal';
 import { NotificationsModal, UserNotification } from './components/NotificationsModal';
 import { TravelerUser, INITIAL_TRAVELERS } from './data/usersData';
 import { TravelerDashboard } from './components/TravelerDashboard';
@@ -342,7 +346,11 @@ export default function App() {
   }, []);
 
   const [adminTab, setAdminTab] = useState<'promos' | 'content' | 'kanban' | 'staff' | 'analytics'>('promos');
-  const [operationsSubView, setOperationsSubView] = useState<'calendar' | 'kanban'>('calendar');
+  const [operationsSubView, setOperationsSubView] = useState<'calendar' | 'kanban' | 'vouchers'>('calendar');
+  const [isManageBookingOpen, setIsManageBookingOpen] = useState(false);
+  const [manageBookingInitialCode, setManageBookingInitialCode] = useState('');
+  const [voucherSearchQuery, setVoucherSearchQuery] = useState('');
+  const [voucherStatusFilter, setVoucherStatusFilter] = useState<string>('TODOS');
   const [isManualBookingModalOpen, setIsManualBookingModalOpen] = useState(false);
   const [manualModalDefaultDate, setManualModalDefaultDate] = useState<string | undefined>(undefined);
   const [manualModalDefaultExcursionId, setManualModalDefaultExcursionId] = useState<string | undefined>(undefined);
@@ -420,9 +428,17 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const qrStatus = params.get('payway_qr');
+      const voucherParam = params.get('voucher');
       if (qrStatus === 'success' || qrStatus === 'cancel') {
         setPaywayQrReturnStatus(qrStatus);
         params.delete('payway_qr');
+      }
+      if (voucherParam) {
+        setManageBookingInitialCode(voucherParam.trim().toUpperCase());
+        setIsManageBookingOpen(true);
+        params.delete('voucher');
+      }
+      if (qrStatus === 'success' || qrStatus === 'cancel' || voucherParam) {
         const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
         window.history.replaceState({}, '', nextUrl);
       }
@@ -1384,6 +1400,19 @@ export default function App() {
               </div>
             </div>
 
+            <button
+              type="button"
+              onClick={() => {
+                setManageBookingInitialCode('');
+                setIsManageBookingOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 bg-teal-50 hover:bg-teal-100 border border-[#00A896]/40 text-teal-900 font-bold text-[11px] sm:text-xs px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl transition-all shadow-2xs shrink-0 cursor-pointer"
+              title="Consultar, reprogramar o solicitar reembolso de tu reserva"
+            >
+              <Ticket className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#00A896]" />
+              <span>Mi Reserva</span>
+            </button>
+
             <a 
               href="https://wa.me/5492944235278?text=Hola!%20Deseo%20consultar%20por%20excursiones%20en%20Bariloche" 
               target="_blank"
@@ -1521,6 +1550,19 @@ export default function App() {
                 <span>Ir a Kiosco</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setManageBookingInitialCode('');
+                setIsManageBookingOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 bg-teal-50 hover:bg-teal-100 border border-[#00A896]/40 text-teal-900 font-bold text-[11px] sm:text-xs px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl transition-all shadow-2xs shrink-0 cursor-pointer"
+              title="Consultar, reprogramar o solicitar reembolso de tu reserva"
+            >
+              <Ticket className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#00A896]" />
+              <span>Mi Reserva</span>
+            </button>
+
             <a 
               href="https://wa.me/5492944235278?text=Hola!%20Deseo%20consultar%20por%20excursiones%20en%20Bariloche" 
               target="_blank" 
@@ -2235,6 +2277,23 @@ export default function App() {
                   <Inbox className="w-4 h-4 text-[#00A896]" />
                   <span>Tablero Kanban de Tickets</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setOperationsSubView('vouchers')}
+                  className={`px-4 py-2 rounded-xl transition-all flex items-center gap-2 cursor-pointer ${
+                    operationsSubView === 'vouchers'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Ticket className="w-4 h-4 text-[#00A896]" />
+                  <span>Vouchers &amp; Reembolsos</span>
+                  {bookings.filter(b => b.voucherStatus === 'REEMBOLSO_SOLICITADO' || b.refundRequest?.status === 'PENDING').length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white font-mono text-[10px] font-black animate-pulse">
+                      {bookings.filter(b => b.voucherStatus === 'REEMBOLSO_SOLICITADO' || b.refundRequest?.status === 'PENDING').length}
+                    </span>
+                  )}
+                </button>
               </div>
 
               {operationsSubView === 'calendar' ? (
@@ -2248,6 +2307,147 @@ export default function App() {
                   }}
                   onSelectBookingTicket={(b) => setSelectedTicket(b)}
                 />
+              ) : operationsSubView === 'vouchers' ? (
+                <div className="space-y-5">
+                  {/* KPIs de Vouchers */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm">
+                      <span className="text-slate-500 text-[11px] font-mono flex items-center gap-1"><Ticket className="w-3.5 h-3.5 text-[#00A896]" /> Total Vouchers</span>
+                      <div className="text-2xl font-black text-slate-900 mt-1">{bookings.length}</div>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm">
+                      <span className="text-slate-500 text-[11px] font-mono flex items-center gap-1"><RefreshCw className="w-3.5 h-3.5 text-blue-600" /> Reprogramadas</span>
+                      <div className="text-2xl font-black text-blue-600 mt-1">
+                        {bookings.filter(b => b.voucherStatus === 'REPROGRAMADA' || (b.rescheduleHistory && b.rescheduleHistory.length > 0)).length}
+                      </div>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white border border-amber-300 bg-amber-50/40 shadow-sm">
+                      <span className="text-amber-800 text-[11px] font-mono font-bold flex items-center gap-1"><RotateCcw className="w-3.5 h-3.5 text-amber-600" /> Reembolsos Pendientes</span>
+                      <div className="text-2xl font-black text-amber-700 mt-1">
+                        {bookings.filter(b => b.voucherStatus === 'REEMBOLSO_SOLICITADO' || b.refundRequest?.status === 'PENDING').length}
+                      </div>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm">
+                      <span className="text-slate-500 text-[11px] font-mono flex items-center gap-1"><CheckCircle className="w-3.5 h-3.5 text-purple-600" /> Reembolsadas / Canceladas</span>
+                      <div className="text-2xl font-black text-purple-700 mt-1">
+                        {bookings.filter(b => b.voucherStatus === 'REEMBOLSADA' || b.voucherStatus === 'CANCELADA' || b.status === 'CANCELADA').length}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Buscador y filtros por estado */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                    <div className="relative flex-1 max-w-md">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={voucherSearchQuery}
+                        onChange={(e) => setVoucherSearchQuery(e.target.value)}
+                        placeholder="Buscar por código GV-..., pasajero o excursión..."
+                        className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:border-[#00A896]"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {[
+                        { id: 'TODOS', label: 'Todos' },
+                        { id: 'REEMBOLSO_SOLICITADO', label: 'Reembolso Pendiente' },
+                        { id: 'REPROGRAMADA', label: 'Reprogramadas' },
+                        { id: 'ACTIVA', label: 'Activas' },
+                        { id: 'REEMBOLSADA', label: 'Reembolsadas' }
+                      ].map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setVoucherStatusFilter(f.id)}
+                          className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer ${
+                            voucherStatusFilter === f.id
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Tabla de tracking de vouchers */}
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-mono uppercase text-[10px]">
+                        <tr>
+                          <th className="py-3 px-4">Voucher</th>
+                          <th className="py-3 px-4">Titular</th>
+                          <th className="py-3 px-4">Excursión &amp; Salida</th>
+                          <th className="py-3 px-4">Importe</th>
+                          <th className="py-3 px-4">Estado Voucher</th>
+                          <th className="py-3 px-4 text-center">Cambios</th>
+                          <th className="py-3 px-4 text-right">Acción</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {bookings
+                          .filter((b) => {
+                            const vSt = b.voucherStatus || (b.status === 'CANCELADA' ? 'CANCELADA' : 'ACTIVA');
+                            if (voucherStatusFilter !== 'TODOS' && vSt !== voucherStatusFilter) return false;
+                            const q = voucherSearchQuery.trim().toLowerCase();
+                            if (!q) return true;
+                            return (
+                              String(b.code || '').toLowerCase().includes(q) ||
+                              String(b.customerName || '').toLowerCase().includes(q) ||
+                              String(b.excursionTitle || '').toLowerCase().includes(q)
+                            );
+                          })
+                          .map((b) => {
+                            const vSt = b.voucherStatus || (b.status === 'CANCELADA' ? 'CANCELADA' : 'ACTIVA');
+                            const badgeCls =
+                              vSt === 'REEMBOLSO_SOLICITADO'
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : vSt === 'REEMBOLSADA'
+                                  ? 'bg-purple-100 text-purple-800 border-purple-200'
+                                  : vSt === 'CANCELADA'
+                                    ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                    : vSt === 'REPROGRAMADA'
+                                      ? 'bg-blue-100 text-blue-800 border-blue-200'
+                                      : 'bg-emerald-100 text-emerald-800 border-emerald-200';
+                            return (
+                              <tr key={b.id} className="hover:bg-slate-50">
+                                <td className="py-3 px-4 font-mono font-extrabold text-[#00A896]">{b.code}</td>
+                                <td className="py-3 px-4">
+                                  <div className="font-bold text-slate-900">{b.customerName}</div>
+                                  <div className="text-[10px] text-slate-400">{b.customerEmail || b.customerPhone || '-'}</div>
+                                </td>
+                                <td className="py-3 px-4">
+                                  <div className="font-semibold text-slate-800">{b.excursionTitle}</div>
+                                  <div className="text-[10px] font-mono text-slate-500">{b.date} · {b.shiftTime || 'Programado'} ({b.guests} pax)</div>
+                                </td>
+                                <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                                  ${Number(b.totalPriceUSD || 0).toLocaleString('es-AR')} ARS
+                                </td>
+                                <td className="py-3 px-4">
+                                  <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-mono font-bold ${badgeCls}`}>
+                                    {vSt}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4 text-center font-mono text-slate-600">
+                                  {b.rescheduleHistory?.length || 0}
+                                </td>
+                                <td className="py-3 px-4 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedTicket(b)}
+                                    className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer"
+                                  >
+                                    Gestionar
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               ) : (
                 <div className="space-y-6">
                   {/* Daily Metrics */}
@@ -2612,6 +2812,20 @@ export default function App() {
       />
 
       {/* ========================================================================= */}
+      {/* PUBLIC SELF-SERVICE CHECK-IN / MANAGE BOOKING MODAL */}
+      <ManageBookingModal
+        isOpen={isManageBookingOpen}
+        initialCode={manageBookingInitialCode}
+        excursions={excursionsList}
+        onClose={() => {
+          setIsManageBookingOpen(false);
+          setManageBookingInitialCode('');
+        }}
+        onBookingMutated={() => {
+          syncAllFromServer();
+        }}
+      />
+
       {/* NOTIFICATIONS MODAL */}
       {/* ========================================================================= */}
       <AnimatePresence>

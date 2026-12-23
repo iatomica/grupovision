@@ -49,6 +49,9 @@ export interface Excursion {
   operatingDays?: number[];// Días de la semana que opera (0=Dom, 1=Lun, ..., 6=Sáb). Default: [0,1,2,3,4,5,6]
   blockedDates?: string[]; // Fechas específicas bloqueadas o cerradas (formato YYYY-MM-DD)
   minBookingAdvanceHours?: number; // Horas mínimas de anticipación requeridas para contratar online (default: 24)
+  rescheduleMinHours?: number; // Horas mínimas antes de la salida para reprogramar online (default: 24)
+  maxReschedules?: number;     // Máximo de reprogramaciones online por voucher (default: 2; 0 = deshabilitado)
+  refundMinHours?: number;     // Horas mínimas antes de la salida para solicitar reembolso online (default: 48; 0 = deshabilitado)
   shifts?: ExcursionShift[]; // Turnos y cupos configurables por el Admin
   translations?: {
     en?: ExcursionTranslations;
