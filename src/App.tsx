@@ -349,6 +349,7 @@ export default function App() {
   const [operationsSubView, setOperationsSubView] = useState<'calendar' | 'kanban' | 'vouchers'>('calendar');
   const [isManageBookingOpen, setIsManageBookingOpen] = useState(false);
   const [manageBookingInitialCode, setManageBookingInitialCode] = useState('');
+  const [bannerVoucherInput, setBannerVoucherInput] = useState('');
   const [voucherSearchQuery, setVoucherSearchQuery] = useState('');
   const [voucherStatusFilter, setVoucherStatusFilter] = useState<string>('TODOS');
   const [isManualBookingModalOpen, setIsManualBookingModalOpen] = useState(false);
@@ -1875,77 +1876,111 @@ export default function App() {
           </section>
 
           {/* ========================================================================= */}
-          {/* NEW BLOCK 2: BANNER DINÁMICO DE EXPERIENCIAS VIP & PAQUETES A MEDIDA */}
+          {/* BANNER DE AUTOGESTIÓN DE RESERVAS (CHECK-IN POR VOUCHER) */}
           {/* ========================================================================= */}
           <section id="corredor" className="py-16 sm:py-20 max-w-7xl mx-auto px-4 sm:px-6 w-full">
-            <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-cyan-950 text-white rounded-3xl p-8 md:p-12 relative overflow-hidden shadow-2xl border border-slate-800">
+            <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-[#028090] text-white rounded-3xl p-8 md:p-12 relative overflow-hidden shadow-2xl border border-slate-800">
               <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-8">
                 <div className="space-y-6 max-w-2xl">
-                  <span className="px-3.5 py-1.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-mono text-xs font-bold inline-flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {siteContent.exclusive.badge}
+                  <span className="px-3.5 py-1.5 rounded-full bg-teal-500/20 text-teal-300 border border-teal-400/30 font-mono text-xs font-bold inline-flex items-center gap-1.5">
+                    <Ticket className="w-3.5 h-3.5" />
+                    AUTOGESTIÓN ONLINE · SIN REGISTRO
                   </span>
 
                   <h2 className="text-3xl sm:text-5xl font-black tracking-tight leading-tight">
-                    {siteContent.exclusive.title}
+                    ¿Ya tenés una reserva? Gestionala en segundos
                   </h2>
 
                   <p className="text-slate-300 text-sm sm:text-base leading-relaxed">
-                    {siteContent.exclusive.description}
+                    Consultá el estado de tu excursión en cualquier momento usando tu código de voucher y apellido. Descargá tu voucher oficial en PDF, reenvialo por email, reprogramá fecha o turno con anticipación, o solicitá tu reembolso online.
                   </p>
 
-                  <div className="flex flex-wrap items-center gap-4 pt-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-teal-200">
+                    <span className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 inline-flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-teal-300" />
+                      Voucher PDF con QR
+                    </span>
+                    <span className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 inline-flex items-center gap-1.5">
+                      <RefreshCw className="w-3.5 h-3.5 text-teal-300" />
+                      Reprogramar Fecha / Turno
+                    </span>
+                    <span className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 inline-flex items-center gap-1.5">
+                      <RotateCcw className="w-3.5 h-3.5 text-teal-300" />
+                      Reembolso Payway
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManageBookingInitialCode(bannerVoucherInput.trim().toUpperCase());
+                        setIsManageBookingOpen(true);
+                      }}
+                      className="px-6 py-3.5 bg-[#00A896] hover:bg-[#00c2ad] text-slate-950 font-black rounded-2xl text-xs flex items-center gap-2 transition-all shadow-lg shadow-[#00A896]/25 cursor-pointer"
+                    >
+                      <Ticket className="w-4 h-4" />
+                      <span>Gestionar mi Reserva</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+
                     <a
-                      href={`https://wa.me/5492944235278?text=${encodeURIComponent(siteContent.exclusive.whatsappMessage)}`}
+                      href={`https://wa.me/5492944712818?text=${encodeURIComponent('Hola Grupo Visión! Necesito asistencia con una reserva existente.')}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="px-6 py-3.5 bg-[#25D366] hover:bg-[#20bd5a] text-black font-black rounded-2xl text-xs flex items-center gap-2 transition-all shadow-lg shadow-[#25D366]/20"
+                      className="px-6 py-3.5 bg-white/10 hover:bg-white/20 text-white font-bold rounded-2xl text-xs inline-flex items-center gap-2 transition-all border border-white/20"
                     >
-                      <MessageCircle className="w-4 h-4 fill-current" />
-                      {siteContent.exclusive.buttonText}
+                      <MessageCircle className="w-4 h-4 text-[#25D366]" />
+                      <span>Asistencia por WhatsApp</span>
                     </a>
-
-                    <button
-                      onClick={() => setIsOfficeModalOpen(true)}
-                      className="px-6 py-3.5 bg-white/10 hover:bg-white/20 text-white font-bold rounded-2xl text-xs transition-all border border-white/20"
-                    >
-                      Visitar Sede San Martín 398
-                    </button>
                   </div>
                 </div>
 
-                <div className="bg-white/10 backdrop-blur-md border border-white/20 p-6 rounded-3xl space-y-4 max-w-sm w-full text-center shrink-0">
-                  <div className="w-12 h-12 rounded-2xl bg-cyan-500/20 border border-cyan-400/30 flex items-center justify-center text-cyan-300 mx-auto">
-                    <Building2 className="w-6 h-6" />
+                {/* Quick Voucher Check-In Card */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setManageBookingInitialCode(bannerVoucherInput.trim().toUpperCase());
+                    setIsManageBookingOpen(true);
+                  }}
+                  className="bg-white/10 backdrop-blur-md border border-white/20 p-6 rounded-3xl space-y-4 max-w-sm w-full shrink-0"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-2xl bg-teal-500/20 border border-teal-400/30 flex items-center justify-center text-teal-300 shrink-0">
+                      <Search className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-extrabold text-base text-white leading-tight">Acceso Rápido al Voucher</h3>
+                      <p className="text-[11px] text-slate-300 font-mono">Check-in sin contraseñas</p>
+                    </div>
                   </div>
-                  <h3 className="font-bold text-lg text-white">{siteContent.exclusive.officeTitle}</h3>
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    Nuestra oficina en{' '}
-                    <a 
-                      href="https://maps.google.com/?q=San+Martin+398,+San+Carlos+de+Bariloche" 
-                      target="_blank" 
-                      rel="noreferrer"
-                      className="underline text-cyan-300 hover:text-cyan-200 font-bold inline-flex items-center gap-1 group"
-                      title="Ver ubicación en Google Maps"
-                    >
-                      <span>{siteContent.exclusive.officeAddress}</span>
-                      <ArrowUpRight className="w-3 h-3 text-cyan-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
-                    </a>{' '}
-                    {siteContent.exclusive.officeSchedule} para asesorarte en persona.
+
+                  <div className="space-y-2">
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-teal-200 font-bold">
+                      Código de Voucher
+                    </label>
+                    <input
+                      type="text"
+                      value={bannerVoucherInput}
+                      onChange={(e) => setBannerVoucherInput(e.target.value.toUpperCase())}
+                      placeholder="Ej: GV-8492"
+                      className="w-full px-4 py-3 rounded-xl bg-slate-950/60 border border-white/20 focus:border-teal-400 focus:outline-none text-white placeholder:text-slate-400 font-mono font-bold text-sm uppercase tracking-wider"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-black text-xs flex items-center justify-center gap-2 transition-colors shadow-md cursor-pointer"
+                  >
+                    <Search className="w-4 h-4 text-[#028090]" />
+                    <span>Consultar mi Voucher</span>
+                  </button>
+
+                  <p className="text-[11px] text-slate-300 leading-relaxed flex items-start gap-1.5 pt-1">
+                    <ShieldCheck className="w-3.5 h-3.5 text-teal-300 shrink-0 mt-0.5" />
+                    <span>En el siguiente paso te pediremos el apellido del titular para validar tu identidad.</span>
                   </p>
-                  <div className="pt-2">
-                    <a 
-                      href="https://maps.google.com/?q=San+Martin+398,+San+Carlos+de+Bariloche" 
-                      target="_blank" 
-                      rel="noreferrer"
-                      className="text-[11px] font-mono text-cyan-400 font-bold hover:underline inline-flex items-center gap-1.5 bg-cyan-500/10 px-3 py-1.5 rounded-full border border-cyan-400/30"
-                    >
-                      <MapPin className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>{siteContent.exclusive.officeAddress.split(',')[0]} · Google Maps</span>
-                      <ArrowUpRight className="w-3 h-3" />
-                    </a>
-                  </div>
-                </div>
+                </form>
               </div>
             </div>
           </section>
