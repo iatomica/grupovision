@@ -18,11 +18,24 @@ import {
   ShieldCheck,
   RotateCcw,
   History,
-  DollarSign
+  DollarSign,
+  Download
 } from 'lucide-react';
 import { Excursion } from '../data/excursionsData';
 import { Booking } from './JiraTicketModal';
 import { getDayLiveCapacity, getExcursionEffectiveShifts, getShiftLiveCapacity } from '../utils/calendarCapacity';
+import { downloadVoucherPdf } from '../utils/voucherPdf';
+
+interface ResendStatusInfo {
+  allowed: boolean;
+  blockedReason?: string | null;
+  cooldownSecondsRemaining: number;
+  nextAllowedAt?: string | null;
+  sentLast24h: number;
+  maxPer24h: number;
+  remainingIn24h: number;
+  lastResentAt?: string | null;
+}
 
 interface GuestBookingData {
   id: string;
@@ -49,9 +62,12 @@ interface GuestBookingData {
     cardBrand?: string | null;
     lastFour?: string | null;
     installments?: number;
+    transactionId?: string | number | null;
     authorizationCode?: string | null;
     status?: string | null;
   } | null;
+  passengerList?: Array<{ name?: string; type?: string; dni?: string }> | null;
+  resendStatus?: ResendStatusInfo | null;
   createdAt?: string;
   rescheduleHistory: Array<{
     id: string;
@@ -140,6 +156,10 @@ export const ManageBookingModal: React.FC<ManageBookingModalProps> = ({
   const [refundReason, setRefundReason] = useState('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResending, setIsResending] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
+  const [resendInlineMsg, setResendInlineMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -147,6 +167,7 @@ export const ManageBookingModal: React.FC<ManageBookingModalProps> = ({
       if (initialCode) setCodeInput(initialCode);
       setLookupError(null);
       setActionFeedback(null);
+      setResendInlineMsg(null);
     } else {
       setGuestToken(null);
       setBooking(null);
@@ -154,8 +175,24 @@ export const ManageBookingModal: React.FC<ManageBookingModalProps> = ({
       setLastNameInput('');
       setLookupError(null);
       setActionFeedback(null);
+      setResendInlineMsg(null);
+      setResendCooldownSec(0);
     }
   }, [isOpen, initialCode]);
+
+  // Keep live 1-second countdown synced with server-reported resendStatus
+  useEffect(() => {
+    const sec = Number(booking?.resendStatus?.cooldownSecondsRemaining || 0);
+    setResendCooldownSec(sec > 0 ? sec : 0);
+  }, [booking?.id, booking?.resendStatus?.cooldownSecondsRemaining, booking?.resendStatus?.lastResentAt]);
+
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldownSec > 0]);
 
   const loadAvailabilityForReschedule = async (excludeId?: string) => {
     try {
@@ -372,9 +409,18 @@ export const ManageBookingModal: React.FC<ManageBookingModalProps> = ({
   };
 
   const handleResendVoucher = async () => {
-    if (!guestToken || isSubmitting) return;
-    setIsSubmitting(true);
+    if (!guestToken || isResending || resendCooldownSec > 0) return;
+    const remaining24h = booking?.resendStatus ? booking.resendStatus.remainingIn24h : 3;
+    if (remaining24h <= 0) {
+      setResendInlineMsg({
+        type: 'err',
+        text: 'Alcanzaste el límite máximo de 3 reenvíos en 24 horas para este voucher.'
+      });
+      return;
+    }
+    setIsResending(true);
     setActionFeedback(null);
+    setResendInlineMsg(null);
     try {
       const res = await fetch('/api/public/bookings/resend-voucher', {
         method: 'POST',
@@ -386,14 +432,46 @@ export const ManageBookingModal: React.FC<ManageBookingModalProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
-        setActionFeedback({ type: 'ok', text: `Voucher reenviado a ${data.to}.` });
+        if (data.booking) {
+          setBooking(data.booking);
+        } else if (data.resendStatus) {
+          setBooking((prev) => (prev ? { ...prev, resendStatus: data.resendStatus } : prev));
+        }
+        const nextCooldown = Number(data.resendStatus?.cooldownSecondsRemaining ?? 60);
+        setResendCooldownSec(nextCooldown > 0 ? nextCooldown : 60);
+        const rem = data.resendStatus?.remainingIn24h;
+        const okText = `Voucher reenviado correctamente a ${data.to}.${typeof rem === 'number' ? ` Te quedan ${rem} de ${data.resendStatus.maxPer24h} reenvíos en 24 hs.` : ''}`;
+        setResendInlineMsg({ type: 'ok', text: okText });
+        setActionFeedback({ type: 'ok', text: okText });
       } else {
-        setActionFeedback({ type: 'err', text: data.error || 'No se pudo reenviar el correo.' });
+        if (data.resendStatus) {
+          setBooking((prev) => (prev ? { ...prev, resendStatus: data.resendStatus } : prev));
+          const cd = Number(data.resendStatus.cooldownSecondsRemaining || 0);
+          if (cd > 0) setResendCooldownSec(cd);
+        }
+        const errText = data.error || 'No se pudo reenviar el correo.';
+        setResendInlineMsg({ type: 'err', text: errText });
+        setActionFeedback({ type: 'err', text: errText });
       }
     } catch {
-      setActionFeedback({ type: 'err', text: 'Error de conexión al reenviar el voucher.' });
+      const errText = 'Error de conexión al reenviar el voucher.';
+      setResendInlineMsg({ type: 'err', text: errText });
+      setActionFeedback({ type: 'err', text: errText });
     } finally {
-      setIsSubmitting(false);
+      setIsResending(false);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!booking || isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      await downloadVoucherPdf(booking);
+    } catch (err) {
+      console.error('[ManageBooking] PDF error:', err);
+      setActionFeedback({ type: 'err', text: 'No se pudo generar el PDF del voucher.' });
+    } finally {
+      setIsDownloadingPdf(false);
     }
   };
 
@@ -686,29 +764,91 @@ export const ManageBookingModal: React.FC<ManageBookingModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Secondary actions: Resend Email & WhatsApp */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                      <button
-                        type="button"
-                        disabled={isSubmitting || !booking.customerEmail}
-                        onClick={handleResendVoucher}
-                        className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Mail className="w-3.5 h-3.5 text-[#00A896]" />
-                        <span>Reenviar Voucher por Email</span>
-                      </button>
+                    {/* Secondary actions: Download PDF, Resend Email (with 1m timer + 3/24h cap) & WhatsApp */}
+                    <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isDownloadingPdf}
+                          onClick={handleDownloadPdf}
+                          className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[#00A896]" />
+                          <span>{isDownloadingPdf ? 'Generando PDF...' : 'Descargar Voucher PDF'}</span>
+                        </button>
 
-                      <a
-                        href={`https://wa.me/5492944712818?text=${encodeURIComponent(
-                          `Hola Grupo Visión! Consulto por mi reserva ${booking.code} (${booking.excursionTitle} - ${booking.date}).`
-                        )}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-3.5 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 text-emerald-900 text-xs font-bold flex items-center gap-1.5"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>Asistencia por WhatsApp</span>
-                      </a>
+                        {(() => {
+                          const rs = booking.resendStatus;
+                          const rem24h = rs ? rs.remainingIn24h : 3;
+                          const max24h = rs ? rs.maxPer24h : 3;
+                          const isLimitReached = rem24h <= 0;
+                          const isCooling = resendCooldownSec > 0;
+                          const mins = Math.floor(resendCooldownSec / 60);
+                          const secs = String(resendCooldownSec % 60).padStart(2, '0');
+                          return (
+                            <button
+                              type="button"
+                              disabled={isResending || !booking.customerEmail || isCooling || isLimitReached}
+                              onClick={handleResendVoucher}
+                              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-55 disabled:cursor-not-allowed text-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <Mail className={`w-3.5 h-3.5 text-[#00A896] ${isResending ? 'animate-pulse' : ''}`} />
+                              <span>
+                                {isResending
+                                  ? 'Enviando...'
+                                  : isLimitReached
+                                    ? `Límite de reenvíos (${max24h}/${max24h} en 24hs)`
+                                    : isCooling
+                                      ? `Reenviar en ${mins}:${secs}`
+                                      : 'Reenviar por Email'}
+                              </span>
+                            </button>
+                          );
+                        })()}
+
+                        <a
+                          href={`https://wa.me/5492944712818?text=${encodeURIComponent(
+                            `Hola Grupo Visión! Consulto por mi reserva ${booking.code} (${booking.excursionTitle} - ${booking.date}).`
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-3.5 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 text-emerald-900 text-xs font-bold flex items-center gap-1.5 ml-auto"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>WhatsApp</span>
+                        </a>
+                      </div>
+
+                      {booking.customerEmail && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span>
+                            Correo registrado: <strong className="text-slate-700">{booking.customerEmail}</strong>
+                          </span>
+                          <span className="font-mono">
+                            Reenvíos disponibles (24 hs):{' '}
+                            <strong className={(booking.resendStatus?.remainingIn24h ?? 3) > 0 ? 'text-slate-700' : 'text-rose-600'}>
+                              {booking.resendStatus?.remainingIn24h ?? 3} / {booking.resendStatus?.maxPer24h ?? 3}
+                            </strong>
+                          </span>
+                        </div>
+                      )}
+
+                      {resendInlineMsg && (
+                        <div
+                          className={`p-2.5 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                            resendInlineMsg.type === 'ok'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-rose-50 border-rose-200 text-rose-700'
+                          }`}
+                        >
+                          {resendInlineMsg.type === 'ok' ? (
+                            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                          ) : (
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                          )}
+                          <span>{resendInlineMsg.text}</span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Reschedule History */}

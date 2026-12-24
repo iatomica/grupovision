@@ -4,7 +4,9 @@ import {
   sendCustomerVoucherEmail,
   sendRescheduleEmailsAsync,
   sendRefundRequestedEmailsAsync,
-  sendRefundResolvedEmailsAsync
+  sendRefundResolvedEmailsAsync,
+  evaluateVoucherResendQuota,
+  appendVoucherResendTimestamp
 } from './mailer.js';
 
 const GUEST_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
@@ -219,10 +221,18 @@ function sanitizeBookingForGuest(booking, excursions) {
           cardBrand: pd.cardBrand || null,
           lastFour: pd.lastFourDigits || pd.lastFour || null,
           installments: pd.installments || 1,
+          transactionId: pd.transactionId || null,
           authorizationCode: pd.authorizationCode || null,
           status: pd.status || null
         }
       : null,
+    passengerList: Array.isArray(booking.passengerList)
+      ? booking.passengerList.map((p) => ({
+          name: p?.name || '',
+          type: p?.type || 'Adulto',
+          dni: p?.dni || ''
+        }))
+      : [],
     createdAt: booking.createdAt || '',
     rescheduleHistory: Array.isArray(booking.rescheduleHistory) ? booking.rescheduleHistory : [],
     refundRequest: booking.refundRequest
@@ -249,6 +259,7 @@ function sanitizeBookingForGuest(booking, excursions) {
       canRequestRefund: evalInfo.canRequestRefund,
       refundBlockedReason: evalInfo.refundBlockedReason
     },
+    resendStatus: evaluateVoucherResendQuota(booking),
     excursionConfig: exc
       ? {
           id: exc.id,
@@ -408,23 +419,58 @@ export function registerSelfServiceRoutes(
   });
 
   // =========================================================================
-  // 3. PUBLIC RESEND VOUCHER (Scoped guest token)
+  // 3. PUBLIC RESEND VOUCHER (Scoped guest token + 1 min cooldown + max 3 / 24h)
   // =========================================================================
   app.post('/api/public/bookings/resend-voucher', requireGuestBooking, guestActionLimiter, async (req, res) => {
     try {
       const bookings = getBookings();
-      const found = bookings.find((b) => b.id === req.guestBooking.bookingId);
-      if (!found) {
+      const idx = bookings.findIndex((b) => b.id === req.guestBooking.bookingId);
+      if (idx < 0) {
         return res.status(404).json({ ok: false, error: 'Reserva no encontrada.' });
       }
-      const result = await sendCustomerVoucherEmail(found);
+
+      const found = bookings[idx];
+      const quota = evaluateVoucherResendQuota(found);
+      if (!quota.allowed) {
+        return res.status(429).json({
+          ok: false,
+          error: quota.blockedReason,
+          resendStatus: quota
+        });
+      }
+
+      const result = await sendCustomerVoucherEmail(found, null, { isResend: true });
       if (!result.ok) {
         return res.status(result.skipped ? 400 : 502).json({
           ok: false,
           error: result.error || result.reason || 'No se pudo reenviar el voucher por correo.'
         });
       }
-      return res.json({ ok: true, to: result.to });
+
+      const now = Date.now();
+      const updated = {
+        ...found,
+        voucherResendHistory: appendVoucherResendTimestamp(found, now),
+        emailNotifications: {
+          ...(found.emailNotifications || {}),
+          customerSent: true,
+          customerTo: result.to,
+          customerError: null,
+          lastSentAt: new Date(now).toISOString()
+        }
+      };
+      bookings[idx] = updated;
+      saveBookings(bookings);
+
+      const excursions = getExcursions();
+      const resendStatus = evaluateVoucherResendQuota(updated, now);
+      return res.json({
+        ok: true,
+        id: result.id,
+        to: result.to,
+        resendStatus,
+        booking: sanitizeBookingForGuest(updated, excursions)
+      });
     } catch (err) {
       console.error('[SelfService] Guest resend error:', err);
       res.status(500).json({ ok: false, error: 'Error al reenviar el voucher.' });

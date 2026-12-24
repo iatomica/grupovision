@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { uploadBookingAttachment, deleteBookingAttachment } from '../utils/bookingsStorage';
 import { getAuthHeaders } from '../data/authUsers';
+import { downloadVoucherPdf } from '../utils/voucherPdf';
 import { 
   X, 
   MessageSquare, 
@@ -82,6 +83,7 @@ export interface Booking {
   pickupLocation: string;
   status: 'BACKLOG' | 'COTIZACION' | 'CONFIRMADA' | 'COMPLETADA' | 'CANCELADA';
   voucherStatus?: 'ACTIVA' | 'REPROGRAMADA' | 'REEMBOLSO_SOLICITADO' | 'REEMBOLSADA' | 'CANCELADA' | 'COMPLETADA';
+  voucherResendHistory?: string[];
   rescheduleHistory?: RescheduleHistoryEntry[];
   refundRequest?: RefundRequestInfo | null;
   ticketType: 'Reserva' | 'Incidencia' | 'Consulta' | 'Logística' | 'VIP';
@@ -170,7 +172,36 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [isResendingEmail, setIsResendingEmail] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
   const [emailFeedback, setEmailFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const resendQuotaInfo = React.useMemo(() => {
+    const now = Date.now();
+    const windowMs = 24 * 60 * 60 * 1000;
+    const cooldownMs = 60 * 1000;
+    const valid = (ticket?.voucherResendHistory || [])
+      .map((ts) => new Date(ts).getTime())
+      .filter((ms) => Number.isFinite(ms) && now - ms >= 0 && now - ms < windowMs)
+      .sort((a, b) => a - b);
+    const sentLast24h = valid.length;
+    const remainingIn24h = Math.max(0, 3 - sentLast24h);
+    const lastMs = valid.length > 0 ? valid[valid.length - 1] : null;
+    const cdSec = lastMs ? Math.ceil(Math.max(0, cooldownMs - (now - lastMs)) / 1000) : 0;
+    return { sentLast24h, remainingIn24h, maxPer24h: 3, cdSec };
+  }, [ticket?.id, ticket?.voucherResendHistory]);
+
+  React.useEffect(() => {
+    setResendCooldownSec(resendQuotaInfo.cdSec);
+  }, [resendQuotaInfo.cdSec, ticket?.id]);
+
+  React.useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldownSec > 0]);
 
   // Admin Refund & Reschedule states
   const [adminRefundNote, setAdminRefundNote] = useState('');
@@ -278,7 +309,11 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
   };
 
   const handleResendVoucherEmail = async () => {
-    if (isResendingEmail) return;
+    if (isResendingEmail || resendCooldownSec > 0) return;
+    if (resendQuotaInfo.remainingIn24h <= 0) {
+      setEmailFeedback({ type: 'err', text: 'Alcanzaste el límite máximo de 3 reenvíos en 24 horas para este voucher.' });
+      return;
+    }
     setIsResendingEmail(true);
     setEmailFeedback(null);
     try {
@@ -287,19 +322,41 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
         headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ email: ticket.customerEmail })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
-        setEmailFeedback({ type: 'ok', text: `Voucher enviado a ${data.to}` });
+        const nextCd = Number(data.resendStatus?.cooldownSecondsRemaining ?? 60);
+        setResendCooldownSec(nextCd > 0 ? nextCd : 60);
+        const rem = data.resendStatus?.remainingIn24h;
+        setEmailFeedback({
+          type: 'ok',
+          text: `Voucher reenviado a ${data.to}.${typeof rem === 'number' ? ` (${rem}/${data.resendStatus.maxPer24h} disponibles en 24 hs)` : ''}`
+        });
         if (data.booking) {
           onUpdateTicket(data.booking);
         }
       } else {
+        if (data.resendStatus?.cooldownSecondsRemaining > 0) {
+          setResendCooldownSec(Number(data.resendStatus.cooldownSecondsRemaining));
+        }
         setEmailFeedback({ type: 'err', text: data.error || 'No se pudo enviar el correo.' });
       }
     } catch (err: any) {
       setEmailFeedback({ type: 'err', text: err?.message || 'Error de red al enviar correo.' });
     } finally {
       setIsResendingEmail(false);
+    }
+  };
+
+  const handleDownloadVoucherPdf = async () => {
+    if (isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      await downloadVoucherPdf(ticket);
+    } catch (err) {
+      console.error('[JiraTicketModal] PDF error:', err);
+      setEmailFeedback({ type: 'err', text: 'No se pudo generar el PDF del voucher.' });
+    } finally {
+      setIsDownloadingPdf(false);
     }
   };
 
@@ -633,15 +690,34 @@ export const JiraTicketModal: React.FC<JiraTicketModalProps> = ({
                         )}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={isResendingEmail || !ticket.customerEmail}
-                      onClick={handleResendVoucherEmail}
-                      className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                    >
-                      <Send className="w-3.5 h-3.5 text-[#00A896]" />
-                      <span>{isResendingEmail ? 'Enviando...' : 'Reenviar Voucher'}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isDownloadingPdf}
+                        onClick={handleDownloadVoucherPdf}
+                        className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-40 text-slate-800 font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[#00A896]" />
+                        <span>{isDownloadingPdf ? 'PDF...' : 'Descargar PDF'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isResendingEmail || !ticket.customerEmail || resendCooldownSec > 0 || resendQuotaInfo.remainingIn24h <= 0}
+                        onClick={handleResendVoucherEmail}
+                        className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5 text-[#00A896]" />
+                        <span>
+                          {isResendingEmail
+                            ? 'Enviando...'
+                            : resendQuotaInfo.remainingIn24h <= 0
+                              ? 'Límite 3/3 (24hs)'
+                              : resendCooldownSec > 0
+                                ? `Esperá 0:${String(resendCooldownSec).padStart(2, '0')}`
+                                : `Reenviar Voucher (${resendQuotaInfo.remainingIn24h}/3)`}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 )}
 

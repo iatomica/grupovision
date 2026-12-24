@@ -40,7 +40,7 @@ function isValidEmail(email) {
 }
 
 // Low-level Resend REST API call (zero external npm dependencies)
-function sendViaResend({ to, subject, html, text }, cfg) {
+function sendViaResend({ to, subject, html, text, headers }, cfg) {
   return new Promise((resolve) => {
     const recipients = Array.isArray(to) ? to : [to];
     const payload = {
@@ -49,7 +49,8 @@ function sendViaResend({ to, subject, html, text }, cfg) {
       subject,
       html,
       text,
-      ...(cfg.replyTo ? { reply_to: cfg.replyTo } : {})
+      ...(cfg.replyTo ? { reply_to: cfg.replyTo } : {}),
+      ...(headers && typeof headers === 'object' ? { headers } : {})
     };
 
     const bodyStr = JSON.stringify(payload);
@@ -375,7 +376,62 @@ export function getMailerStatus() {
   };
 }
 
-export async function sendCustomerVoucherEmail(booking, overrideEmail = null) {
+export const RESEND_COOLDOWN_MS = 60 * 1000; // 1 minute between resends
+export const RESEND_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours sliding window
+export const RESEND_MAX_PER_24H = 3; // Maximum 3 resends per 24 hours per booking
+
+export function evaluateVoucherResendQuota(booking, now = Date.now()) {
+  const rawHistory = Array.isArray(booking?.voucherResendHistory)
+    ? booking.voucherResendHistory
+    : [];
+  const validMs = rawHistory
+    .map((ts) => new Date(ts).getTime())
+    .filter((ms) => Number.isFinite(ms) && now - ms >= 0 && now - ms < RESEND_WINDOW_MS)
+    .sort((a, b) => a - b);
+
+  const sentLast24h = validMs.length;
+  const remainingIn24h = Math.max(0, RESEND_MAX_PER_24H - sentLast24h);
+  const lastSentMs = validMs.length > 0 ? validMs[validMs.length - 1] : null;
+  const cooldownMsRemaining = lastSentMs ? Math.max(0, RESEND_COOLDOWN_MS - (now - lastSentMs)) : 0;
+  const cooldownSecondsRemaining = Math.ceil(cooldownMsRemaining / 1000);
+  const nextAllowedAt =
+    cooldownMsRemaining > 0
+      ? new Date(lastSentMs + RESEND_COOLDOWN_MS).toISOString()
+      : remainingIn24h === 0 && validMs.length > 0
+        ? new Date(validMs[0] + RESEND_WINDOW_MS).toISOString()
+        : null;
+
+  let blockedReason = null;
+  if (remainingIn24h <= 0) {
+    blockedReason = `Alcanzaste el límite máximo de ${RESEND_MAX_PER_24H} reenvíos en 24 horas para este voucher.`;
+  } else if (cooldownSecondsRemaining > 0) {
+    blockedReason = `Esperá ${cooldownSecondsRemaining}s antes de volver a reenviar el voucher.`;
+  }
+
+  return {
+    allowed: !blockedReason,
+    blockedReason,
+    cooldownSecondsRemaining,
+    nextAllowedAt,
+    sentLast24h,
+    maxPer24h: RESEND_MAX_PER_24H,
+    remainingIn24h,
+    lastResentAt: lastSentMs ? new Date(lastSentMs).toISOString() : null
+  };
+}
+
+export function appendVoucherResendTimestamp(booking, now = Date.now()) {
+  const rawHistory = Array.isArray(booking?.voucherResendHistory)
+    ? booking.voucherResendHistory
+    : [];
+  const kept = rawHistory.filter((ts) => {
+    const ms = new Date(ts).getTime();
+    return Number.isFinite(ms) && now - ms < RESEND_WINDOW_MS;
+  });
+  return [...kept, new Date(now).toISOString()];
+}
+
+export async function sendCustomerVoucherEmail(booking, overrideEmail = null, options = {}) {
   const cfg = getMailerConfig();
   if (!cfg.enabled) {
     return { ok: false, skipped: true, reason: 'Mailer disabled or RESEND_API_KEY not set' };
@@ -386,13 +442,18 @@ export async function sendCustomerVoucherEmail(booking, overrideEmail = null) {
     return { ok: false, skipped: true, reason: 'Email de pasajero inválido o no provisto' };
   }
 
-  const subject = `Voucher Confirmado ${booking.code} — ${booking.excursionTitle} (${booking.date}) | Grupo Visión`;
+  const isResend = Boolean(options?.isResend);
+  const subjectPrefix = isResend ? '[Reenvío] ' : '';
+  const subject = `${subjectPrefix}Voucher Confirmado ${booking.code} — ${booking.excursionTitle} (${booking.date}) | Grupo Visión`;
   const html = buildCustomerVoucherHtml(booking, cfg.appUrl);
   const text = `¡Hola ${booking.customerName}! Tu reserva ${booking.code} para "${booking.excursionTitle}" el ${booking.date} (${booking.shiftTime || 'Salida programada'}, ${booking.guests} pax) está CONFIRMADA. Pick-up: ${booking.pickupLocation}. Total abonado: $${Number(booking.totalPriceUSD || 0).toLocaleString('es-AR')} ARS.`;
+  const headers = {
+    'X-Entity-Ref-ID': `${isResend ? 'resend' : 'voucher'}-${booking.code || booking.id}-${Date.now()}`
+  };
 
-  const res = await sendViaResend({ to: recipient, subject, html, text }, cfg);
+  const res = await sendViaResend({ to: recipient, subject, html, text, headers }, cfg);
   if (res.ok) {
-    console.log(`[Mailer] Customer voucher sent to ${recipient} for ticket ${booking.code} (Resend ID: ${res.id})`);
+    console.log(`[Mailer] Customer voucher ${isResend ? 're-sent' : 'sent'} to ${recipient} for ticket ${booking.code} (Resend ID: ${res.id})`);
   } else {
     console.warn(`[Mailer] Failed sending customer voucher to ${recipient} for ticket ${booking.code}: ${res.error}`);
   }
@@ -492,7 +553,16 @@ export function registerMailerRoutes(app, { getBookings, saveBookings, requireAu
       }
 
       const booking = bookings[idx];
-      const result = await sendCustomerVoucherEmail(booking, overrideEmail);
+      const quota = evaluateVoucherResendQuota(booking);
+      if (!quota.allowed) {
+        return res.status(429).json({
+          ok: false,
+          error: quota.blockedReason,
+          resendStatus: quota
+        });
+      }
+
+      const result = await sendCustomerVoucherEmail(booking, overrideEmail, { isResend: true });
       if (!result.ok) {
         return res.status(result.skipped ? 400 : 502).json({
           ok: false,
@@ -500,21 +570,29 @@ export function registerMailerRoutes(app, { getBookings, saveBookings, requireAu
         });
       }
 
+      const now = Date.now();
       const updated = {
         ...booking,
         ...(overrideEmail ? { customerEmail: overrideEmail } : {}),
+        voucherResendHistory: appendVoucherResendTimestamp(booking, now),
         emailNotifications: {
           ...(booking.emailNotifications || {}),
           customerSent: true,
           customerTo: result.to,
           customerError: null,
-          lastSentAt: new Date().toISOString()
+          lastSentAt: new Date(now).toISOString()
         }
       };
       bookings[idx] = updated;
       saveBookings(bookings);
 
-      res.json({ ok: true, id: result.id, to: result.to, booking: updated });
+      res.json({
+        ok: true,
+        id: result.id,
+        to: result.to,
+        resendStatus: evaluateVoucherResendQuota(updated, now),
+        booking: updated
+      });
     } catch (err) {
       console.error('[Mailer] Resend voucher error:', err);
       res.status(500).json({ ok: false, error: 'Error al reenviar el voucher por correo' });

@@ -28,6 +28,7 @@ import {
   Check
 } from 'lucide-react';
 import { Booking } from './JiraTicketModal';
+import { downloadVoucherPdf } from '../utils/voucherPdf';
 import { getAuthHeaders } from '../data/authUsers';
 
 export interface PaywayBookingData {
@@ -398,6 +399,21 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
   };
 
   // WhatsApp Voucher Share
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  const handleDownloadVoucherPdf = async () => {
+    if (!confirmedBooking || isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      await downloadVoucherPdf(confirmedBooking);
+    } catch (err) {
+      console.error('[VoucherPDF] Error generating PDF:', err);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  // Action Buttons
   const handleShareWhatsApp = () => {
     if (!confirmedBooking) return;
     const msg = `¡Hola Grupo Visión! Acabo de reservar y pagar online con Payway la excursión "${confirmedBooking.excursionTitle}" para el ${confirmedBooking.date}. Mi ticket de reserva es ${confirmedBooking.code}. Total abonado: $${amountARS.toLocaleString('es-AR')} ARS.`;
@@ -1006,11 +1022,12 @@ export const PaywayPaymentModal: React.FC<PaywayPaymentModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-md"
+                    disabled={isDownloadingPdf}
+                    onClick={handleDownloadVoucherPdf}
+                    className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-md"
                   >
                     <Printer className="w-4 h-4 text-[#00A896]" />
-                    <span>Imprimir / Descargar PDF</span>
+                    <span>{isDownloadingPdf ? 'Generando PDF...' : 'Descargar Voucher PDF'}</span>
                   </button>
 
                   <button
